@@ -13,6 +13,9 @@ interface NewShipmentFormProps {
   onCreate: (input: CreateShipmentInput) => Promise<void>;
 }
 
+const INPUT_CLASS =
+  "rounded-[6px] border border-[#c1ccd6] bg-white px-2.5 py-2 text-[13px] text-[#16222c] focus:border-[#0b6e6d] focus:outline-none focus:ring-2 focus:ring-[#0b6e6d]/20 disabled:bg-[#f8fafc] disabled:text-[#566775]";
+
 function makeOrderRef(): string {
   const num = String(Math.floor(1000 + Math.random() * 9000));
   return `TO-2026-RO-RS-${num}`;
@@ -87,88 +90,119 @@ export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
   };
 
   return (
-    <div className="card">
-      <div className="card__header">
+    <div className="rounded-[10px] border border-[#d9e1e8] bg-white p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2>Register Transport Order</h2>
-          <p className="card__sub">
+          <h2 className="mt-0 mb-1 text-[18px] font-bold">
+            Register Transport Order
+          </h2>
+          <p className="m-0 text-[13px] text-[#566775]">
             Step 1: Enter the agreed shipment details. Commercial rates and company names stay off-chain in this local database.
           </p>
         </div>
-        <button type="button" className="btn btn--secondary btn--sm" onClick={loadExample}>
+        <button
+          type="button"
+          className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-[#f8fafc] px-[11px] py-1.5 text-[12px] font-semibold text-[#16222c] transition-colors hover:bg-[#eef2f6]"
+          onClick={loadExample}
+        >
           Load Bucharest → Belgrade Example
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="form-grid">
-        <label className="field">
-          <span>Order Reference</span>
+      <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">
+            Order Reference
+          </span>
           <input
             required
+            className={INPUT_CLASS}
             value={reference}
             onChange={(e) => setReference(e.target.value)}
             placeholder="TO-2026-RO-RS-1001"
           />
         </label>
-        <label className="field">
-          <span>Forwarder (Payer)</span>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">
+            Forwarder (Payer)
+          </span>
           <input
             required
+            className={INPUT_CLASS}
             value={forwarderName}
             onChange={(e) => setForwarderName(e.target.value)}
             placeholder="Danube Freight Forwarding SRL"
           />
         </label>
-        <label className="field">
-          <span>Subcontracted Carrier (Payee)</span>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">
+            Subcontracted Carrier (Payee)
+          </span>
           <input
             required
+            className={INPUT_CLASS}
             value={carrierName}
             onChange={(e) => setCarrierName(e.target.value)}
             placeholder="Balkan Road Express DOO"
           />
         </label>
-        <label className="field">
-          <span>Carrier Jurisdiction</span>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">
+            Carrier Jurisdiction
+          </span>
           <input
             required
+            className={INPUT_CLASS}
             value={carrierCountry}
             onChange={(e) => setCarrierCountry(e.target.value)}
             placeholder="Serbia (Non-EU)"
           />
         </label>
-        <label className="field">
-          <span>Origin</span>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">Origin</span>
           <input
             required
+            className={INPUT_CLASS}
             value={origin}
             onChange={(e) => setOrigin(e.target.value)}
             placeholder="Bucharest, RO"
           />
         </label>
-        <label className="field">
-          <span>Destination</span>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">
+            Destination
+          </span>
           <input
             required
+            className={INPUT_CLASS}
             value={destination}
             onChange={(e) => setDestination(e.target.value)}
             placeholder="Belgrade, RS"
           />
         </label>
-        <label className="field">
-          <span>Agreed Freight Amount</span>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">
+            Agreed Freight Amount
+          </span>
           <input
             required
             type="number"
             step="0.01"
             min="0.01"
+            className={INPUT_CLASS}
             value={amountEur}
             onChange={(e) => setAmountEur(e.target.value)}
           />
         </label>
-        <label className="field">
-          <span>Invoice Currency</span>
-          <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-[#566775]">
+            Invoice Currency
+          </span>
+          <select
+            className={INPUT_CLASS}
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+          >
             <option value="EUR">EUR</option>
             <option value="USD">USD</option>
             <option value="RON">RON</option>
@@ -176,19 +210,28 @@ export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
           </select>
         </label>
 
-        <div className="form-grid__full form-footer">
-          <div className="settlement-preview">
+        <div className="col-span-full flex flex-wrap items-center justify-between gap-3 border-t border-[#d9e1e8] pt-2">
+          <div>
             Test settlement equivalent:{" "}
-            <strong className="mono">{previewCkb} Test CKB</strong>{" "}
-            <span className="muted">(demo scale {rate} Test CKB/EUR — NOT real euros)</span>
+            <strong className="font-mono text-[0.9em]">{previewCkb} Test CKB</strong>{" "}
+            <span className="text-[#566775]">
+              (demo scale {rate} Test CKB/EUR — NOT real euros)
+            </span>
           </div>
-          <button type="submit" className="btn btn--primary" disabled={busy}>
+          <button
+            type="submit"
+            className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-3.5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#085453] disabled:cursor-not-allowed disabled:opacity-55"
+            disabled={busy}
+          >
             Register Transport Order
           </button>
         </div>
 
         {error && (
-          <div className="form-grid__full alert alert--error" role="alert">
+          <div
+            className="col-span-full rounded-[8px] border border-[#e9b1b3] bg-[#fdeeee] px-3 py-2.5 text-[13px] text-[#a3262a]"
+            role="alert"
+          >
             {error}
           </div>
         )}

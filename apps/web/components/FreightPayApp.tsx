@@ -16,6 +16,15 @@ import { ModeBanner } from "./ModeBanner";
 import { NewShipmentForm } from "./NewShipmentForm";
 import { ShipmentDetail } from "./ShipmentDetail";
 
+const STATUS_DOT_CLASSES: Record<ShipmentDTO["status"], string> = {
+  REGISTERED: "bg-[#c1ccd6]",
+  DELIVERED: "bg-[#0b6e6d]",
+  DISPUTED: "bg-[#a3262a]",
+  PAYMENT_UNCERTAIN: "bg-[#9a5800]",
+  PAYMENT_FAILED: "bg-[#a3262a]",
+  PAID: "bg-[#146c43]",
+};
+
 export const FreightPayApp: React.FC = () => {
   const [config, setConfig] = useState<AppConfigDTO | null>(null);
   const [shipments, setShipments] = useState<ShipmentDTO[]>([]);
@@ -176,26 +185,41 @@ export const FreightPayApp: React.FC = () => {
   };
 
   return (
-    <div className="app-shell">
-      <header className="app-header">
+    <div className="mx-auto max-w-[1280px] px-6 pt-5 pb-12">
+      <header className="mb-4 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="app-header__kicker">Private Local Prototype · v1</div>
-          <h1>Fiber Freight Payments</h1>
-          <p className="app-header__sub">
+          <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#0b6e6d]">
+            Private Local Prototype · v1
+          </div>
+          <h1 className="mt-0.5 mb-1 text-[24px] font-bold tracking-[-0.02em] text-[#16222c]">
+            Fiber Freight Payments
+          </h1>
+          <p className="m-0 max-w-[680px] text-[#566775]">
             Automated transport order matching, delivery-triggered payouts, and accountant-ready records (Bucharest → Belgrade pilot scenario).
           </p>
         </div>
-        <nav className="tabs" aria-label="Primary view">
+        <nav
+          className="flex gap-1.5 rounded-[9px] border border-[#d9e1e8] bg-white p-1"
+          aria-label="Primary view"
+        >
           <button
             type="button"
-            className={`tab ${tab === "workflow" ? "tab--active" : ""}`}
+            className={`cursor-pointer rounded-[6px] border-0 px-3.5 py-[7px] font-semibold transition-colors ${
+              tab === "workflow"
+                ? "bg-[#0b6e6d] text-white"
+                : "bg-transparent text-[#566775] hover:bg-[#f4f6f8]"
+            }`}
             onClick={() => setTab("workflow")}
           >
             Shipments &amp; Workflow ({shipments.length})
           </button>
           <button
             type="button"
-            className={`tab ${tab === "accountant" ? "tab--active" : ""}`}
+            className={`cursor-pointer rounded-[6px] border-0 px-3.5 py-[7px] font-semibold transition-colors ${
+              tab === "accountant"
+                ? "bg-[#0b6e6d] text-white"
+                : "bg-transparent text-[#566775] hover:bg-[#f4f6f8]"
+            }`}
             onClick={() => setTab("accountant")}
           >
             Accountant Ledger &amp; Scope
@@ -216,12 +240,15 @@ export const FreightPayApp: React.FC = () => {
       )}
 
       {bannerError && (
-        <div className="alert alert--error" role="alert">
+        <div
+          className="mb-4 rounded-[8px] border border-[#e9b1b3] bg-[#fdeeee] px-3 py-2.5 text-[13px] text-[#a3262a]"
+          role="alert"
+        >
           {bannerError}
         </div>
       )}
 
-      <main className="app-main">
+      <main>
         {tab === "accountant" ? (
           <AccountantPanel
             shipments={shipments}
@@ -232,14 +259,14 @@ export const FreightPayApp: React.FC = () => {
             }}
           />
         ) : (
-          <div className="workspace">
-            <aside className="sidebar">
-              <div className="card sidebar__list">
-                <div className="sidebar__title">
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[270px_1fr]">
+            <aside>
+              <div className="rounded-[10px] border border-[#d9e1e8] bg-white p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]">
+                <div className="mb-2.5 flex items-center justify-between font-bold">
                   <span>Transport Orders</span>
                   <button
                     type="button"
-                    className="btn btn--xs btn--primary"
+                    className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-[9px] py-1 text-[12px] font-semibold text-white transition-colors hover:bg-[#085453]"
                     onClick={() => {
                       setSelectedId(null);
                       setFeedback(null);
@@ -249,30 +276,38 @@ export const FreightPayApp: React.FC = () => {
                   </button>
                 </div>
                 {shipments.length === 0 ? (
-                  <p className="muted-xs" style={{ margin: "0.5rem 0 0" }}>
+                  <p className="mt-2 mb-0 text-[12px] text-[#566775]">
                     Create your first shipment on the right.
                   </p>
                 ) : (
-                  <div className="order-list">
+                  <div className="flex flex-col gap-2">
                     {shipments.map((s) => (
                       <button
                         key={s.id}
                         type="button"
-                        className={`order-item ${selectedId === s.id ? "order-item--active" : ""}`}
+                        className={`w-full cursor-pointer rounded-[8px] border p-2.5 text-left text-inherit transition-colors ${
+                          selectedId === s.id
+                            ? "border-[#0b6e6d] bg-[#e7f4f3]"
+                            : "border-[#d9e1e8] bg-[#f8fafc] hover:border-[#9ad1cf]"
+                        }`}
                         onClick={() => {
                           setSelectedId(s.id);
                           setFeedback(null);
                         }}
                       >
-                        <div className="order-item__top">
-                          <span className="mono">{s.reference}</span>
-                          <span className={`dot-status dot-status--${s.status.toLowerCase()}`} />
+                        <div className="flex items-center justify-between font-bold">
+                          <span className="font-mono text-[0.9em]">{s.reference}</span>
+                          <span
+                            className={`inline-block h-2 w-2 rounded-full ${STATUS_DOT_CLASSES[s.status]}`}
+                          />
                         </div>
-                        <div className="order-item__route">
+                        <div className="my-[3px] text-[12px]">
                           {s.origin} → {s.destination}
                         </div>
-                        <div className="order-item__meta">
-                          <span>{(s.agreedAmountCents / 100).toFixed(2)} {s.currency}</span>
+                        <div className="flex justify-between text-[11px] text-[#566775]">
+                          <span>
+                            {(s.agreedAmountCents / 100).toFixed(2)} {s.currency}
+                          </span>
                           <span>{s.status.replace("_", " ")}</span>
                         </div>
                       </button>
@@ -282,7 +317,7 @@ export const FreightPayApp: React.FC = () => {
               </div>
             </aside>
 
-            <section className="content">
+            <section>
               {selected && config ? (
                 <ShipmentDetail
                   shipment={selected}
