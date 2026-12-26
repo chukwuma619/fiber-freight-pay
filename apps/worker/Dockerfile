@@ -29,6 +29,7 @@ RUN npm ci --omit=dev --workspace=@fiber-freight/shared --workspace=@fiber-freig
 
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/apps/worker/dist ./apps/worker/dist
+COPY --from=builder /app/apps/worker/drizzle ./apps/worker/drizzle
 
 RUN mkdir -p /app/data
 

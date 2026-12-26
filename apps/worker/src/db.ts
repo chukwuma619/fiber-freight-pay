@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { eq, inArray } from "drizzle-orm";
 import {
   drizzle,
   type BetterSQLite3Database,
 } from "drizzle-orm/better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import {
   DEFAULT_EUR_TO_TEST_CKB_RATE,
   type PaymentMode,
@@ -16,6 +18,11 @@ import { appSettings, auditEvents, payments, shipments } from "./schema.js";
 export type AppDatabase = BetterSQLite3Database<typeof schema>;
 
 const sqliteClients = new WeakMap<AppDatabase, Database.Database>();
+
+const MIGRATIONS_FOLDER = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../drizzle",
+);
 
 export const DEFAULT_SIM_BALANCE_SHANNONS = "10000000000"; // 100 Test CKB
 
@@ -28,10 +35,10 @@ export function openDatabase(dbPath: string): AppDatabase {
   sqlite.pragma("foreign_keys = ON");
   sqlite.pragma("busy_timeout = 5000");
 
-  initSchema(sqlite);
-
   const db = drizzle(sqlite, { schema });
   sqliteClients.set(db, sqlite);
+
+  migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
   seedDefaultSettings(db);
   return db;
 }
@@ -39,113 +46,6 @@ export function openDatabase(dbPath: string): AppDatabase {
 export function closeDatabase(db: AppDatabase): void {
   sqliteClients.get(db)?.close();
   sqliteClients.delete(db);
-}
-
-export function initSchema(sqlite: Database.Database): void {
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS app_settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS shipments (
-      id TEXT PRIMARY KEY,
-      reference TEXT NOT NULL UNIQUE,
-      forwarder_name TEXT NOT NULL,
-      carrier_name TEXT NOT NULL,
-      carrier_country TEXT NOT NULL,
-      origin TEXT NOT NULL,
-      destination TEXT NOT NULL,
-      agreed_amount_cents INTEGER NOT NULL,
-      currency TEXT NOT NULL,
-      settlement_amount_shannons TEXT NOT NULL,
-      eur_to_test_ckb_rate TEXT NOT NULL,
-      carrier_fiber_pubkey TEXT,
-      status TEXT NOT NULL,
-      dispute_reason TEXT,
-      disputed_at TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS delivery_proofs (
-      id TEXT PRIMARY KEY,
-      shipment_id TEXT NOT NULL UNIQUE REFERENCES shipments(id),
-      cmr_number TEXT NOT NULL,
-      delivered_at TEXT NOT NULL,
-      signed_by TEXT NOT NULL,
-      document_hash TEXT,
-      notes TEXT,
-      recorded_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS carrier_invoices (
-      id TEXT PRIMARY KEY,
-      shipment_id TEXT NOT NULL UNIQUE REFERENCES shipments(id),
-      invoice_number TEXT NOT NULL,
-      carrier_name TEXT NOT NULL,
-      order_reference TEXT NOT NULL,
-      amount_cents INTEGER NOT NULL,
-      currency TEXT NOT NULL,
-      fiber_payment_request TEXT,
-      match_status TEXT NOT NULL,
-      mismatch_reasons_json TEXT NOT NULL,
-      approved INTEGER NOT NULL DEFAULT 0,
-      approved_by TEXT,
-      approved_at TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS payments (
-      id TEXT PRIMARY KEY,
-      shipment_id TEXT NOT NULL REFERENCES shipments(id),
-      invoice_id TEXT NOT NULL REFERENCES carrier_invoices(id),
-      mode TEXT NOT NULL,
-      commercial_amount_cents INTEGER NOT NULL,
-      commercial_currency TEXT NOT NULL,
-      settlement_asset_label TEXT NOT NULL,
-      settlement_amount_shannons TEXT NOT NULL,
-      status TEXT NOT NULL,
-      fiber_payment_hash TEXT,
-      fiber_payment_preimage TEXT,
-      fiber_invoice_address TEXT,
-      fiber_fee_shannons TEXT,
-      failure_code TEXT,
-      failure_reason TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      settled_at TEXT,
-      reconciled_at TEXT
-    );
-
-    -- Enforce at most ONE active, uncertain, or succeeded payment per shipment
-    -- across concurrent requests, retries, and process restarts.
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_payment_per_shipment
-      ON payments(shipment_id)
-      WHERE status IN ('RESERVED', 'IN_FLIGHT', 'UNCERTAIN', 'SUCCEEDED');
-
-    CREATE TABLE IF NOT EXISTS simulated_fiber_payments (
-      payment_hash TEXT PRIMARY KEY,
-      payment_preimage TEXT NOT NULL,
-      amount_shannons TEXT NOT NULL,
-      status TEXT NOT NULL,
-      resolved_status TEXT NOT NULL,
-      fee_shannons TEXT NOT NULL,
-      failed_error TEXT,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS audit_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      shipment_id TEXT NOT NULL REFERENCES shipments(id),
-      event_type TEXT NOT NULL,
-      actor TEXT NOT NULL,
-      summary TEXT NOT NULL,
-      details_json TEXT,
-      created_at TEXT NOT NULL
-    );
-  `);
 }
 
 function seedDefaultSettings(db: AppDatabase): void {
