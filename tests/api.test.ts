@@ -1,4 +1,4 @@
-import type http from "node:http";
+import { serve, type ServerType } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   GET as proxyGet,
@@ -9,19 +9,27 @@ import {
   type WorkerAppInstance,
 } from "../apps/worker/src/app";
 
-describe("Worker backend, relay loop, and Next.js proxy", () => {
+describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () => {
   let inst: WorkerAppInstance;
-  let server: http.Server;
+  let server: ServerType;
   let baseUrl: string;
   const origWorkerUrl = process.env.WORKER_URL;
 
   beforeEach(async () => {
     inst = createWorkerApp({ dbPath: ":memory:" });
     await new Promise<void>((resolve) => {
-      server = inst.app.listen(0, "127.0.0.1", () => resolve());
+      server = serve(
+        {
+          fetch: inst.app.fetch,
+          hostname: "127.0.0.1",
+          port: 0,
+        },
+        (info) => {
+          baseUrl = `http://127.0.0.1:${info.port}`;
+          resolve();
+        },
+      );
     });
-    const addr = server.address() as { port: number };
-    baseUrl = `http://127.0.0.1:${addr.port}`;
     process.env.WORKER_URL = baseUrl;
   });
 

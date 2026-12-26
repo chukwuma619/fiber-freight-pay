@@ -5,7 +5,7 @@ import {
   CKB_MAINNET_CHAIN_HASH,
   CKB_TESTNET_CHAIN_HASH,
 } from "@fiber-freight/shared";
-import { openDatabase } from "../apps/worker/src/db";
+import { closeDatabase, openDatabase } from "../apps/worker/src/db";
 import {
   FiberRpcClient,
   toHexU128,
@@ -263,7 +263,7 @@ describe("Fiber RPC testnet integration & safety guards", () => {
         expect(c.rawBody, `leaked "${term}" in ${c.method}`).not.toContain(term);
       }
     }
-    db.close();
+    closeDatabase(db);
   });
 
   it("hard-rejects mainnet Fiber nodes and Fibb invoices", async () => {
@@ -356,7 +356,7 @@ describe("Fiber RPC testnet integration & safety guards", () => {
     expect(res.paymentAttempt?.code).toBe("FIBER_TESTNET_UNAVAILABLE");
     expect(res.shipment.status).toBe("PAYMENT_FAILED");
     expect(res.shipment.latestPayment?.mode).toBe("FIBER_TESTNET");
-    db.close();
+    closeDatabase(db);
   });
 
   it("handles Fiber RPC send_payment timeout as UNCERTAIN and reconciles via get_payment", async () => {
@@ -485,7 +485,7 @@ describe("Fiber RPC testnet integration & safety guards", () => {
     expect(rec.code).toBe("PAID");
     expect(rec.payment?.fiberPaymentPreimage).toBe(preimage);
     expect(sendCount).toBe(1);
-    db.close();
+    closeDatabase(db);
   });
 
   it("sends official v0.10.1 connect_peer payload with pubkey, address, and save", async () => {

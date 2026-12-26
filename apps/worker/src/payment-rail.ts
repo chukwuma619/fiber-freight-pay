@@ -1,12 +1,18 @@
 import crypto from "node:crypto";
-import { type DatabaseSync } from "node:sqlite";
+import { eq } from "drizzle-orm";
 import {
   formatShannonsAsCkb,
   type NodeSummaryDTO,
   type PaymentMode,
   type RailStatusDTO,
 } from "@fiber-freight/shared";
-import { getSetting, setSetting, withImmediateTransaction } from "./db.js";
+import {
+  getSetting,
+  setSetting,
+  withImmediateTransaction,
+  type AppDatabase,
+} from "./db.js";
+import { simulatedFiberPayments } from "./schema.js";
 import {
   assertTestnetInvoice,
   assertTestnetNode,
@@ -115,7 +121,7 @@ export class SimulatedPaymentRail implements PaymentRail {
   readonly assetLabel = SIM_ASSET_LABEL;
   private readonly simFeeShannons = 100_000n; // 0.001 Test CKB
 
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: AppDatabase) {}
 
   async getStatus(): Promise<RailStatusDTO> {
     const balanceStr = getSetting(this.db, "sim_balance_shannons", "0");
@@ -157,18 +163,30 @@ export class SimulatedPaymentRail implements PaymentRail {
     const invoiceAddress = `fibt_sim_${paymentHashHex.slice(2, 26)}`;
 
     this.db
-      .prepare(
-        `INSERT OR REPLACE INTO simulated_fiber_payments
-          (payment_hash, payment_preimage, amount_shannons, status, resolved_status, fee_shannons, failed_error, created_at)
-         VALUES (?, ?, ?, 'Inflight', 'Success', ?, NULL, ?)`,
-      )
-      .run(
-        paymentHashHex,
-        preimageHex,
-        params.amountShannons.toString(),
-        this.simFeeShannons.toString(),
-        new Date().toISOString(),
-      );
+      .insert(simulatedFiberPayments)
+      .values({
+        paymentHash: paymentHashHex,
+        paymentPreimage: preimageHex,
+        amountShannons: params.amountShannons.toString(),
+        status: "Inflight",
+        resolvedStatus: "Success",
+        feeShannons: this.simFeeShannons.toString(),
+        failedError: null,
+        createdAt: new Date().toISOString(),
+      })
+      .onConflictDoUpdate({
+        target: simulatedFiberPayments.paymentHash,
+        set: {
+          paymentPreimage: preimageHex,
+          amountShannons: params.amountShannons.toString(),
+          status: "Inflight",
+          resolvedStatus: "Success",
+          feeShannons: this.simFeeShannons.toString(),
+          failedError: null,
+          createdAt: new Date().toISOString(),
+        },
+      })
+      .run();
 
     return {
       ok: true,
@@ -201,8 +219,8 @@ export class SimulatedPaymentRail implements PaymentRail {
     paymentHash: string;
     amountShannons: bigint;
   }): Promise<PaymentExecutionResult> {
-    return withImmediateTransaction(this.db, () => {
-      const balance = BigInt(getSetting(this.db, "sim_balance_shannons", "0"));
+    return withImmediateTransaction(this.db, (tx) => {
+      const balance = BigInt(getSetting(tx, "sim_balance_shannons", "0"));
       if (balance < params.amountShannons) {
         return {
           outcome: "FAILED",
@@ -211,15 +229,15 @@ export class SimulatedPaymentRail implements PaymentRail {
         };
       }
 
-      const simRow = this.db
-        .prepare(
-          `SELECT payment_hash, payment_preimage, fee_shannons
-           FROM simulated_fiber_payments
-           WHERE payment_hash = ?`,
-        )
-        .get(params.paymentHash) as
-        | { payment_hash: string; payment_preimage: string; fee_shannons: string }
-        | undefined;
+      const simRow = tx
+        .select({
+          paymentHash: simulatedFiberPayments.paymentHash,
+          paymentPreimage: simulatedFiberPayments.paymentPreimage,
+          feeShannons: simulatedFiberPayments.feeShannons,
+        })
+        .from(simulatedFiberPayments)
+        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+        .get();
 
       if (!simRow) {
         return {
@@ -231,29 +249,27 @@ export class SimulatedPaymentRail implements PaymentRail {
 
       // Reserve funds from simulated wallet immediately on dispatch.
       const nextBalance = balance - params.amountShannons;
-      setSetting(this.db, "sim_balance_shannons", nextBalance.toString());
+      setSetting(tx, "sim_balance_shannons", nextBalance.toString());
 
-      const shouldTimeout = getSetting(this.db, "sim_timeout_next", "0") === "1";
+      const shouldTimeout = getSetting(tx, "sim_timeout_next", "0") === "1";
       const timeoutOutcome =
-        getSetting(this.db, "sim_timeout_outcome", "Success") === "Failed"
+        getSetting(tx, "sim_timeout_outcome", "Success") === "Failed"
           ? "Failed"
           : "Success";
 
       if (shouldTimeout) {
-        setSetting(this.db, "sim_timeout_next", "0");
-        this.db
-          .prepare(
-            `UPDATE simulated_fiber_payments
-             SET status = 'Inflight',
-                 resolved_status = ?,
-                 failed_error = ?
-             WHERE payment_hash = ?`,
-          )
-          .run(
-            timeoutOutcome,
-            timeoutOutcome === "Failed" ? "Simulated downstream channel error" : null,
-            params.paymentHash,
-          );
+        setSetting(tx, "sim_timeout_next", "0");
+        tx.update(simulatedFiberPayments)
+          .set({
+            status: "Inflight",
+            resolvedStatus: timeoutOutcome,
+            failedError:
+              timeoutOutcome === "Failed"
+                ? "Simulated downstream channel error"
+                : null,
+          })
+          .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+          .run();
         return {
           outcome: "UNCERTAIN",
           paymentHash: params.paymentHash,
@@ -262,17 +278,16 @@ export class SimulatedPaymentRail implements PaymentRail {
         };
       }
 
-      this.db
-        .prepare(
-          `UPDATE simulated_fiber_payments SET status = 'Success', resolved_status = 'Success' WHERE payment_hash = ?`,
-        )
-        .run(params.paymentHash);
+      tx.update(simulatedFiberPayments)
+        .set({ status: "Success", resolvedStatus: "Success" })
+        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+        .run();
 
       return {
         outcome: "SUCCEEDED",
-        paymentHash: simRow.payment_hash,
-        paymentPreimage: simRow.payment_preimage,
-        feeShannons: simRow.fee_shannons,
+        paymentHash: simRow.paymentHash,
+        paymentPreimage: simRow.paymentPreimage,
+        feeShannons: simRow.feeShannons,
       };
     });
   }
@@ -280,24 +295,12 @@ export class SimulatedPaymentRail implements PaymentRail {
   async reconcilePayment(params: {
     paymentHash: string;
   }): Promise<PaymentReconcileResult> {
-    return withImmediateTransaction(this.db, () => {
-      const simRow = this.db
-        .prepare(
-          `SELECT payment_hash, payment_preimage, amount_shannons, status, resolved_status, fee_shannons, failed_error
-           FROM simulated_fiber_payments
-           WHERE payment_hash = ?`,
-        )
-        .get(params.paymentHash) as
-        | {
-            payment_hash: string;
-            payment_preimage: string;
-            amount_shannons: string;
-            status: string;
-            resolved_status: string;
-            fee_shannons: string;
-            failed_error: string | null;
-          }
-        | undefined;
+    return withImmediateTransaction(this.db, (tx) => {
+      const simRow = tx
+        .select()
+        .from(simulatedFiberPayments)
+        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+        .get();
 
       if (!simRow) {
         return {
@@ -310,42 +313,42 @@ export class SimulatedPaymentRail implements PaymentRail {
       const finalStatus =
         simRow.status === "Success" || simRow.status === "Failed"
           ? simRow.status
-          : simRow.resolved_status;
+          : simRow.resolvedStatus;
 
       if (finalStatus === "Success") {
-        this.db
-          .prepare(
-            `UPDATE simulated_fiber_payments SET status = 'Success' WHERE payment_hash = ?`,
-          )
-          .run(params.paymentHash);
+        tx.update(simulatedFiberPayments)
+          .set({ status: "Success" })
+          .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+          .run();
         return {
           outcome: "SUCCEEDED",
-          paymentHash: simRow.payment_hash,
-          paymentPreimage: simRow.payment_preimage,
-          feeShannons: simRow.fee_shannons,
+          paymentHash: simRow.paymentHash,
+          paymentPreimage: simRow.paymentPreimage,
+          feeShannons: simRow.feeShannons,
         };
       }
 
       // Refund simulated balance if transitioning from Inflight to Failed
       if (simRow.status === "Inflight") {
-        const balance = BigInt(getSetting(this.db, "sim_balance_shannons", "0"));
+        const balance = BigInt(getSetting(tx, "sim_balance_shannons", "0"));
         setSetting(
-          this.db,
+          tx,
           "sim_balance_shannons",
-          (balance + BigInt(simRow.amount_shannons)).toString(),
+          (balance + BigInt(simRow.amountShannons)).toString(),
         );
       }
 
-      this.db
-        .prepare(
-          `UPDATE simulated_fiber_payments SET status = 'Failed' WHERE payment_hash = ?`,
-        )
-        .run(params.paymentHash);
+      tx.update(simulatedFiberPayments)
+        .set({ status: "Failed" })
+        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+        .run();
 
       return {
         outcome: "FAILED",
         code: "FIBER_PAYMENT_FAILED",
-        reason: simRow.failed_error || "Simulated payment settled as Failed during reconciliation.",
+        reason:
+          simRow.failedError ||
+          "Simulated payment settled as Failed during reconciliation.",
       };
     });
   }

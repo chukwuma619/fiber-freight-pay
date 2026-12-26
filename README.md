@@ -14,7 +14,7 @@ fiber-freight-pay/
 ├── packages/
 │   └── shared/          # @fiber-freight/shared — DTOs, constants, shannon math
 ├── apps/
-│   ├── worker/          # @fiber-freight/worker — Node.js backend, SQLite, Fiber RPC, background relay/reconciler loop
+│   ├── worker/          # @fiber-freight/worker — Hono backend, Drizzle ORM (SQLite), Fiber RPC, relay loop
 │   └── web/             # @fiber-freight/web — Next.js 16 App Router website (runtime /api/[...path] proxy to WORKER_URL)
 ├── services/
 │   └── fiber-node/      # Official nervos/fiber:0.10.1 testnet node wrapper + ops scripts
@@ -27,7 +27,7 @@ Browser ──HTTP──► apps/web (Next.js, :3000)
                       │
                       │  /api/[...path] runtime proxy (WORKER_URL)
                       ▼
-                  apps/worker (Express + SQLite + FiberRelayWorker, :4000)
+                  apps/worker (Hono + Drizzle ORM + FiberRelayWorker, :4000)
                       │
                       │  JSON-RPC 2.0 (CKB testnet / pudge ONLY)
                       ▼
@@ -41,7 +41,7 @@ Browser ──HTTP──► apps/web (Next.js, :3000)
 
 ## Quick Start — Local Development (Simulated Mode)
 
-Requirements: **Node.js 22+** (uses built-in `node:sqlite`).
+Requirements: **Node.js 22+**.
 
 ```bash
 npm install
@@ -113,8 +113,12 @@ A fictional Romanian freight forwarder (**Danube Freight Forwarding SRL**) pays 
 
 ```bash
 npm run typecheck    # builds shared, typechecks worker & web
-npm test             # builds shared, runs Vitest (18 tests across 3 suites)
+npm test             # builds shared, runs Vitest (20 tests across 3 suites)
 npm run build        # builds shared, worker, and web standalone output
+
+# Drizzle Kit schema commands (run inside apps/worker)
+npm run db:generate -w @fiber-freight/worker
+npm run db:push -w @fiber-freight/worker
 ```
 
 Test suites:

@@ -1,13 +1,17 @@
-import express, { type Express } from "express";
+import { Hono } from "hono";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
-import { openDatabase, recoverInFlightPayments } from "./db.js";
+import {
+  closeDatabase,
+  openDatabase,
+  recoverInFlightPayments,
+  type AppDatabase,
+} from "./db.js";
 import {
   FiberTestnetPaymentRail,
   SimulatedPaymentRail,
   type PaymentRail,
 } from "./payment-rail.js";
-import { createApiRouter } from "./routes.js";
+import { createApiRouter, formatErrorResponse } from "./routes.js";
 import { FreightPaymentService } from "./service.js";
 import { FiberRelayWorker } from "./worker-loop.js";
 
@@ -24,8 +28,8 @@ export interface CreateWorkerAppOptions {
 }
 
 export interface WorkerAppInstance {
-  app: Express;
-  db: DatabaseSync;
+  app: Hono;
+  db: AppDatabase;
   service: FreightPaymentService;
   worker: FiberRelayWorker;
   recoveredCount: number;
@@ -84,18 +88,18 @@ export function createWorkerApp(
     worker.start();
   }
 
-  const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  const app = new Hono();
+  app.onError((err, c) => formatErrorResponse(err, c));
 
-  app.get("/api/health", (_req, res) => {
-    res.json({
+  app.get("/api/health", (c) => {
+    return c.json({
       ok: true,
       mode: service.getPaymentMode(),
       worker: worker.getStatus(),
     });
   });
 
-  app.use("/api", createApiRouter(service, worker));
+  app.route("/api", createApiRouter(service, worker));
 
   return {
     app,
@@ -105,7 +109,7 @@ export function createWorkerApp(
     recoveredCount,
     close() {
       worker.stop();
-      db.close();
+      closeDatabase(db);
     },
   };
 }

@@ -1,3 +1,4 @@
+import { serve } from "@hono/node-server";
 import { createWorkerApp } from "./app.js";
 
 const host = process.env.HOST ?? "127.0.0.1";
@@ -17,11 +18,18 @@ if (instance.recoveredCount > 0) {
   );
 }
 
-const server = instance.app.listen(port, host, () => {
-  console.log(
-    `Fiber Freight worker listening at http://${host}:${port} (mode=${instance.service.getPaymentMode()}, pollIntervalMs=${workerPollIntervalMs})`,
-  );
-});
+const server = serve(
+  {
+    fetch: instance.app.fetch,
+    hostname: host,
+    port,
+  },
+  (info) => {
+    console.log(
+      `Fiber Freight worker (Hono + Drizzle) listening at http://${host}:${info.port} (mode=${instance.service.getPaymentMode()}, pollIntervalMs=${workerPollIntervalMs})`,
+    );
+  },
+);
 
 const shutdown = () => {
   instance.worker.stop();

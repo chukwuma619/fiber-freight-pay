@@ -1,26 +1,48 @@
-import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_EUR_TO_TEST_CKB_RATE, type PaymentMode } from "@fiber-freight/shared";
+import Database from "better-sqlite3";
+import { eq, inArray } from "drizzle-orm";
+import {
+  drizzle,
+  type BetterSQLite3Database,
+} from "drizzle-orm/better-sqlite3";
+import {
+  DEFAULT_EUR_TO_TEST_CKB_RATE,
+  type PaymentMode,
+} from "@fiber-freight/shared";
+import * as schema from "./schema.js";
+import { appSettings, auditEvents, payments, shipments } from "./schema.js";
+
+export type AppDatabase = BetterSQLite3Database<typeof schema>;
+
+const sqliteClients = new WeakMap<AppDatabase, Database.Database>();
 
 export const DEFAULT_SIM_BALANCE_SHANNONS = "10000000000"; // 100 Test CKB
 
-export function openDatabase(dbPath: string): DatabaseSync {
+export function openDatabase(dbPath: string): AppDatabase {
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 5000;
-  `);
-  initSchema(db);
+  const sqlite = new Database(dbPath);
+  sqlite.pragma("journal_mode = WAL");
+  sqlite.pragma("foreign_keys = ON");
+  sqlite.pragma("busy_timeout = 5000");
+
+  initSchema(sqlite);
+
+  const db = drizzle(sqlite, { schema });
+  sqliteClients.set(db, sqlite);
+  seedDefaultSettings(db);
   return db;
 }
 
-export function initSchema(db: DatabaseSync): void {
-  db.exec(`
+export function closeDatabase(db: AppDatabase): void {
+  sqliteClients.get(db)?.close();
+  sqliteClients.delete(db);
+}
+
+export function initSchema(sqlite: Database.Database): void {
+  sqlite.exec(`
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -124,71 +146,79 @@ export function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
   `);
+}
 
-  const insertSetting = db.prepare(
-    `INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)`,
-  );
+function seedDefaultSettings(db: AppDatabase): void {
   const envMode: PaymentMode =
     process.env.PAYMENT_MODE === "FIBER_TESTNET" ? "FIBER_TESTNET" : "SIMULATED";
-  insertSetting.run("payment_mode", envMode);
-  insertSetting.run(
-    "eur_to_test_ckb_rate",
-    process.env.EUR_TO_TEST_CKB_RATE?.trim() || DEFAULT_EUR_TO_TEST_CKB_RATE,
-  );
-  insertSetting.run("sim_balance_shannons", DEFAULT_SIM_BALANCE_SHANNONS);
-  insertSetting.run("sim_timeout_next", "0");
-  insertSetting.run("sim_timeout_outcome", "Success");
+
+  db.insert(appSettings)
+    .values([
+      { key: "payment_mode", value: envMode },
+      {
+        key: "eur_to_test_ckb_rate",
+        value:
+          process.env.EUR_TO_TEST_CKB_RATE?.trim() ||
+          DEFAULT_EUR_TO_TEST_CKB_RATE,
+      },
+      { key: "sim_balance_shannons", value: DEFAULT_SIM_BALANCE_SHANNONS },
+      { key: "sim_timeout_next", value: "0" },
+      { key: "sim_timeout_outcome", value: "Success" },
+    ])
+    .onConflictDoNothing()
+    .run();
 }
 
-export function withImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (err) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // ignore rollback failure after aborted transaction
-    }
-    throw err;
-  }
+export function withImmediateTransaction<T>(
+  db: AppDatabase,
+  fn: (tx: AppDatabase) => T,
+): T {
+  return db.transaction((tx) => fn(tx as unknown as AppDatabase), {
+    behavior: "immediate",
+  });
 }
 
-export function getSetting(db: DatabaseSync, key: string, fallback = ""): string {
+export function getSetting(
+  db: AppDatabase,
+  key: string,
+  fallback = "",
+): string {
   const row = db
-    .prepare(`SELECT value FROM app_settings WHERE key = ?`)
-    .get(key) as { value: string } | undefined;
+    .select({ value: appSettings.value })
+    .from(appSettings)
+    .where(eq(appSettings.key, key))
+    .get();
   return row ? row.value : fallback;
 }
 
-export function setSetting(db: DatabaseSync, key: string, value: string): void {
-  db.prepare(
-    `INSERT INTO app_settings (key, value) VALUES (?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-  ).run(key, value);
+export function setSetting(db: AppDatabase, key: string, value: string): void {
+  db.insert(appSettings)
+    .values({ key, value })
+    .onConflictDoUpdate({
+      target: appSettings.key,
+      set: { value },
+    })
+    .run();
 }
 
 export function appendAuditEvent(
-  db: DatabaseSync,
+  db: AppDatabase,
   shipmentId: string,
   eventType: string,
   actor: string,
   summary: string,
   details?: Record<string, unknown> | null,
 ): void {
-  db.prepare(
-    `INSERT INTO audit_events (shipment_id, event_type, actor, summary, details_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(
-    shipmentId,
-    eventType,
-    actor,
-    summary,
-    details ? JSON.stringify(details) : null,
-    new Date().toISOString(),
-  );
+  db.insert(auditEvents)
+    .values({
+      shipmentId,
+      eventType,
+      actor,
+      summary,
+      detailsJson: details ? JSON.stringify(details) : null,
+      createdAt: new Date().toISOString(),
+    })
+    .run();
 }
 
 /**
@@ -197,58 +227,62 @@ export function appendAuditEvent(
  *   MUST be reconciled before any retry (preventing double spends across restarts).
  * - Any payment left RESERVED with no payment hash crashed before dispatch and moves to FAILED.
  */
-export function recoverInFlightPayments(db: DatabaseSync): number {
+export function recoverInFlightPayments(db: AppDatabase): number {
   const now = new Date().toISOString();
-  return withImmediateTransaction(db, () => {
-    const stuck = db
-      .prepare(
-        `SELECT id, shipment_id, status, fiber_payment_hash
-         FROM payments
-         WHERE status IN ('RESERVED', 'IN_FLIGHT')`,
-      )
-      .all() as Array<{
-      id: string;
-      shipment_id: string;
-      status: string;
-      fiber_payment_hash: string | null;
-    }>;
+  return withImmediateTransaction(db, (tx) => {
+    const stuck = tx
+      .select({
+        id: payments.id,
+        shipmentId: payments.shipmentId,
+        status: payments.status,
+        fiberPaymentHash: payments.fiberPaymentHash,
+      })
+      .from(payments)
+      .where(inArray(payments.status, ["RESERVED", "IN_FLIGHT"]))
+      .all();
 
     for (const row of stuck) {
-      if (row.status === "IN_FLIGHT" || row.fiber_payment_hash) {
-        db.prepare(
-          `UPDATE payments
-           SET status = 'UNCERTAIN',
-               failure_code = 'RESTART_IN_FLIGHT',
-               failure_reason = 'Process restarted while payment was in flight; reconcile before retrying.',
-               updated_at = ?
-           WHERE id = ?`,
-        ).run(now, row.id);
-        db.prepare(
-          `UPDATE shipments SET status = 'PAYMENT_UNCERTAIN', updated_at = ? WHERE id = ?`,
-        ).run(now, row.shipment_id);
+      if (row.status === "IN_FLIGHT" || row.fiberPaymentHash) {
+        tx.update(payments)
+          .set({
+            status: "UNCERTAIN",
+            failureCode: "RESTART_IN_FLIGHT",
+            failureReason:
+              "Process restarted while payment was in flight; reconcile before retrying.",
+            updatedAt: now,
+          })
+          .where(eq(payments.id, row.id))
+          .run();
+        tx.update(shipments)
+          .set({ status: "PAYMENT_UNCERTAIN", updatedAt: now })
+          .where(eq(shipments.id, row.shipmentId))
+          .run();
         appendAuditEvent(
-          db,
-          row.shipment_id,
+          tx,
+          row.shipmentId,
           "PAYMENT_RECOVERED_UNCERTAIN",
           "system",
           "Process restarted while payment was in flight; marked UNCERTAIN pending reconciliation.",
-          { paymentId: row.id, paymentHash: row.fiber_payment_hash },
+          { paymentId: row.id, paymentHash: row.fiberPaymentHash },
         );
       } else {
-        db.prepare(
-          `UPDATE payments
-           SET status = 'FAILED',
-               failure_code = 'CRASHED_BEFORE_DISPATCH',
-               failure_reason = 'Process restarted before payment was dispatched to Fiber.',
-               updated_at = ?
-           WHERE id = ?`,
-        ).run(now, row.id);
-        db.prepare(
-          `UPDATE shipments SET status = 'PAYMENT_FAILED', updated_at = ? WHERE id = ?`,
-        ).run(now, row.shipment_id);
+        tx.update(payments)
+          .set({
+            status: "FAILED",
+            failureCode: "CRASHED_BEFORE_DISPATCH",
+            failureReason:
+              "Process restarted before payment was dispatched to Fiber.",
+            updatedAt: now,
+          })
+          .where(eq(payments.id, row.id))
+          .run();
+        tx.update(shipments)
+          .set({ status: "PAYMENT_FAILED", updatedAt: now })
+          .where(eq(shipments.id, row.shipmentId))
+          .run();
         appendAuditEvent(
-          db,
-          row.shipment_id,
+          tx,
+          row.shipmentId,
           "PAYMENT_RECOVERED_FAILED",
           "system",
           "Process restarted before payment dispatch; marked FAILED so it can be safely retried.",

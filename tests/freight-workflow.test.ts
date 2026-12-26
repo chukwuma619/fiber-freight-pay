@@ -2,8 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { buildAccountantCsv, ACCOUNTANT_CSV_HEADERS, escapeCsvCell } from "../apps/worker/src/csv";
-import { openDatabase, recoverInFlightPayments } from "../apps/worker/src/db";
+import {
+  closeDatabase,
+  openDatabase,
+  recoverInFlightPayments,
+} from "../apps/worker/src/db";
+import { carrierInvoices, payments } from "../apps/worker/src/schema";
 import {
   FiberTestnetPaymentRail,
   SimulatedPaymentRail,
@@ -217,8 +223,14 @@ describe("FreightPaymentService workflow", () => {
     svc.registerInvoice(order.id, SAMPLE_INVOICE);
     // Approve directly via DB so we can fire 10 concurrent triggerPayment calls
     env.db
-      .prepare(`UPDATE carrier_invoices SET approved = 1, approved_by = 'tester', approved_at = ? WHERE shipment_id = ?`)
-      .run(new Date().toISOString(), order.id);
+      .update(carrierInvoices)
+      .set({
+        approved: 1,
+        approvedBy: "tester",
+        approvedAt: new Date().toISOString(),
+      })
+      .where(eq(carrierInvoices.shipmentId, order.id))
+      .run();
 
     const results = await Promise.all(
       Array.from({ length: 10 }, () => svc.triggerPayment(order.id, "concurrent-test")),
@@ -313,26 +325,31 @@ describe("FreightPaymentService workflow", () => {
     });
     if (!prepared.ok) throw new Error("expected prepared invoice");
     const invRow = run1.db
-      .prepare(`SELECT id FROM carrier_invoices WHERE shipment_id = ?`)
-      .get(crashedOrder.id) as { id: string };
+      .select({ id: carrierInvoices.id })
+      .from(carrierInvoices)
+      .where(eq(carrierInvoices.shipmentId, crashedOrder.id))
+      .get();
+    if (!invRow) throw new Error("expected invoice row");
+    const now = new Date().toISOString();
     run1.db
-      .prepare(
-        `INSERT INTO payments
-          (id, shipment_id, invoice_id, mode, commercial_amount_cents, commercial_currency,
-           settlement_asset_label, settlement_amount_shannons, status, fiber_payment_hash,
-           fiber_invoice_address, created_at, updated_at)
-         VALUES ('pay_crash1', ?, ?, 'SIMULATED', 185000, 'EUR', 'SIM', ?, 'IN_FLIGHT', ?, ?, ?, ?)`,
-      )
-      .run(
-        crashedOrder.id,
-        invRow.id,
-        crashedOrder.settlementAmountShannons,
-        prepared.paymentHash,
-        prepared.invoiceAddress,
-        new Date().toISOString(),
-        new Date().toISOString(),
-      );
-    run1.db.close();
+      .insert(payments)
+      .values({
+        id: "pay_crash1",
+        shipmentId: crashedOrder.id,
+        invoiceId: invRow.id,
+        mode: "SIMULATED",
+        commercialAmountCents: 185000,
+        commercialCurrency: "EUR",
+        settlementAssetLabel: "SIM",
+        settlementAmountShannons: crashedOrder.settlementAmountShannons,
+        status: "IN_FLIGHT",
+        fiberPaymentHash: prepared.paymentHash,
+        fiberInvoiceAddress: prepared.invoiceAddress,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    closeDatabase(run1.db);
 
     // Reopen DB ("restart")
     const run2 = createTestEnv(dbPath);
@@ -352,7 +369,7 @@ describe("FreightPaymentService workflow", () => {
     const reconciled = await run2.service.reconcilePayment(crashedOrder.id);
     expect(reconciled.ok).toBe(true);
     expect(reconciled.code).toBe("PAID");
-    run2.db.close();
+    closeDatabase(run2.db);
   });
 
   it("exports accountant CSV linking all records and escaping formula injection", async () => {

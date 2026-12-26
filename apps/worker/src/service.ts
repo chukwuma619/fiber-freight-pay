@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { type DatabaseSync } from "node:sqlite";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import {
   computeTestCkbShannonsFromCents,
   DEFAULT_EUR_TO_TEST_CKB_RATE,
@@ -22,8 +22,17 @@ import {
   getSetting,
   setSetting,
   withImmediateTransaction,
+  type AppDatabase,
 } from "./db.js";
-import { type PaymentRail } from "./payment-rail.js";
+import type { PaymentRail } from "./payment-rail.js";
+import {
+  auditEvents,
+  carrierInvoices,
+  deliveryProofs,
+  payments,
+  shipments,
+  type PaymentRow,
+} from "./schema.js";
 
 export interface MatchEvaluation {
   matched: boolean;
@@ -32,9 +41,9 @@ export interface MatchEvaluation {
 
 export function evaluateInvoiceMatch(
   shipment: {
-    carrier_name: string;
+    carrierName: string;
     reference: string;
-    agreed_amount_cents: number;
+    agreedAmountCents: number;
     currency: string;
   },
   invoice: {
@@ -46,11 +55,11 @@ export function evaluateInvoiceMatch(
 ): MatchEvaluation {
   const reasons: string[] = [];
 
-  const normCarrierA = shipment.carrier_name.trim().toLowerCase().replace(/\s+/g, " ");
+  const normCarrierA = shipment.carrierName.trim().toLowerCase().replace(/\s+/g, " ");
   const normCarrierB = invoice.carrierName.trim().toLowerCase().replace(/\s+/g, " ");
   if (normCarrierA !== normCarrierB) {
     reasons.push(
-      `Carrier mismatch: order has "${shipment.carrier_name}", invoice has "${invoice.carrierName}".`,
+      `Carrier mismatch: order has "${shipment.carrierName}", invoice has "${invoice.carrierName}".`,
     );
   }
 
@@ -60,9 +69,9 @@ export function evaluateInvoiceMatch(
     );
   }
 
-  if (Math.round(shipment.agreed_amount_cents) !== Math.round(invoice.amountCents)) {
+  if (Math.round(shipment.agreedAmountCents) !== Math.round(invoice.amountCents)) {
     reasons.push(
-      `Amount mismatch: order is ${(shipment.agreed_amount_cents / 100).toFixed(2)}, invoice is ${(invoice.amountCents / 100).toFixed(2)}.`,
+      `Amount mismatch: order is ${(shipment.agreedAmountCents / 100).toFixed(2)}, invoice is ${(invoice.amountCents / 100).toFixed(2)}.`,
     );
   }
 
@@ -85,7 +94,7 @@ export interface FreightServiceConfig {
 
 export class FreightPaymentService {
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: AppDatabase,
     private readonly rails: Record<PaymentMode, PaymentRail>,
     private readonly config: FreightServiceConfig,
   ) {}
@@ -127,10 +136,10 @@ export class FreightPaymentService {
       throw new Error("Top-up amount must be a positive number.");
     }
     const addShannons = BigInt(Math.round(addCkb * 100_000_000));
-    return withImmediateTransaction(this.db, () => {
-      const current = BigInt(getSetting(this.db, "sim_balance_shannons", "0"));
+    return withImmediateTransaction(this.db, (tx) => {
+      const current = BigInt(getSetting(tx, "sim_balance_shannons", "0"));
       const next = current + addShannons;
-      setSetting(this.db, "sim_balance_shannons", next.toString());
+      setSetting(tx, "sim_balance_shannons", next.toString());
       return next.toString();
     });
   }
@@ -146,7 +155,11 @@ export class FreightPaymentService {
 
   setSimulatedTimeout(enabled: boolean, outcome: "Success" | "Failed" = "Success"): void {
     setSetting(this.db, "sim_timeout_next", enabled ? "1" : "0");
-    setSetting(this.db, "sim_timeout_outcome", outcome === "Failed" ? "Failed" : "Success");
+    setSetting(
+      this.db,
+      "sim_timeout_outcome",
+      outcome === "Failed" ? "Failed" : "Success",
+    );
   }
 
   createShipment(input: CreateShipmentInput, actor = "operations"): ShipmentDTO {
@@ -173,34 +186,31 @@ export class FreightPaymentService {
     const id = `shp_${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
 
-    withImmediateTransaction(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO shipments
-            (id, reference, forwarder_name, carrier_name, carrier_country, origin, destination,
-             agreed_amount_cents, currency, settlement_amount_shannons, eur_to_test_ckb_rate,
-             carrier_fiber_pubkey, status, dispute_reason, disputed_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'REGISTERED', NULL, NULL, ?, ?)`,
-        )
-        .run(
+    withImmediateTransaction(this.db, (tx) => {
+      tx.insert(shipments)
+        .values({
           id,
           reference,
           forwarderName,
           carrierName,
-          carrierCountry || "Unknown",
+          carrierCountry: carrierCountry || "Unknown",
           origin,
           destination,
           agreedAmountCents,
           currency,
-          settlementShannons.toString(),
-          rate,
-          input.carrierFiberPubkey?.trim() || null,
-          now,
-          now,
-        );
+          settlementAmountShannons: settlementShannons.toString(),
+          eurToTestCkbRate: rate,
+          carrierFiberPubkey: input.carrierFiberPubkey?.trim() || null,
+          status: "REGISTERED",
+          disputeReason: null,
+          disputedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
 
       appendAuditEvent(
-        this.db,
+        tx,
         id,
         "SHIPMENT_CREATED",
         actor,
@@ -214,85 +224,101 @@ export class FreightPaymentService {
 
   listShipments(): ShipmentDTO[] {
     const rows = this.db
-      .prepare(`SELECT id FROM shipments ORDER BY created_at DESC`)
-      .all() as Array<{ id: string }>;
+      .select({ id: shipments.id })
+      .from(shipments)
+      .orderBy(desc(shipments.createdAt))
+      .all();
     return rows.map((r) => this.getShipment(r.id)!);
   }
 
   getShipment(shipmentId: string): ShipmentDTO | null {
     const row = this.db
-      .prepare(`SELECT * FROM shipments WHERE id = ?`)
-      .get(shipmentId) as Record<string, unknown> | undefined;
+      .select()
+      .from(shipments)
+      .where(eq(shipments.id, shipmentId))
+      .get();
     if (!row) return null;
 
     const podRow = this.db
-      .prepare(`SELECT * FROM delivery_proofs WHERE shipment_id = ?`)
-      .get(shipmentId) as Record<string, unknown> | undefined;
+      .select()
+      .from(deliveryProofs)
+      .where(eq(deliveryProofs.shipmentId, shipmentId))
+      .get();
 
     const invRow = this.db
-      .prepare(`SELECT * FROM carrier_invoices WHERE shipment_id = ?`)
-      .get(shipmentId) as Record<string, unknown> | undefined;
+      .select()
+      .from(carrierInvoices)
+      .where(eq(carrierInvoices.shipmentId, shipmentId))
+      .get();
 
     const payRows = this.db
-      .prepare(`SELECT * FROM payments WHERE shipment_id = ? ORDER BY created_at DESC`)
-      .all(shipmentId) as Array<Record<string, unknown>>;
+      .select()
+      .from(payments)
+      .where(eq(payments.shipmentId, shipmentId))
+      .orderBy(desc(payments.createdAt))
+      .all();
 
     const auditRows = this.db
-      .prepare(`SELECT * FROM audit_events WHERE shipment_id = ? ORDER BY id ASC`)
-      .all(shipmentId) as Array<Record<string, unknown>>;
+      .select()
+      .from(auditEvents)
+      .where(eq(auditEvents.shipmentId, shipmentId))
+      .orderBy(asc(auditEvents.id))
+      .all();
 
     const deliveryProof: DeliveryProofDTO | null = podRow
       ? {
-          id: String(podRow.id),
-          shipmentId: String(podRow.shipment_id),
-          cmrNumber: String(podRow.cmr_number),
-          deliveredAt: String(podRow.delivered_at),
-          signedBy: String(podRow.signed_by),
-          documentHash: (podRow.document_hash as string | null) ?? null,
-          notes: (podRow.notes as string | null) ?? null,
-          recordedAt: String(podRow.recorded_at),
+          id: podRow.id,
+          shipmentId: podRow.shipmentId,
+          cmrNumber: podRow.cmrNumber,
+          deliveredAt: podRow.deliveredAt,
+          signedBy: podRow.signedBy,
+          documentHash: podRow.documentHash ?? null,
+          notes: podRow.notes ?? null,
+          recordedAt: podRow.recordedAt,
         }
       : null;
 
     const invoice: CarrierInvoiceDTO | null = invRow
       ? {
-          id: String(invRow.id),
-          shipmentId: String(invRow.shipment_id),
-          invoiceNumber: String(invRow.invoice_number),
-          carrierName: String(invRow.carrier_name),
-          orderReference: String(invRow.order_reference),
-          amountCents: Number(invRow.amount_cents),
-          currency: String(invRow.currency),
-          fiberPaymentRequest: (invRow.fiber_payment_request as string | null) ?? null,
-          matchStatus: String(invRow.match_status) as "MATCHED" | "MISMATCHED",
-          mismatchReasons: JSON.parse(String(invRow.mismatch_reasons_json)) as string[],
-          approved: Number(invRow.approved) === 1,
-          approvedBy: (invRow.approved_by as string | null) ?? null,
-          approvedAt: (invRow.approved_at as string | null) ?? null,
-          createdAt: String(invRow.created_at),
-          updatedAt: String(invRow.updated_at),
+          id: invRow.id,
+          shipmentId: invRow.shipmentId,
+          invoiceNumber: invRow.invoiceNumber,
+          carrierName: invRow.carrierName,
+          orderReference: invRow.orderReference,
+          amountCents: invRow.amountCents,
+          currency: invRow.currency,
+          fiberPaymentRequest: invRow.fiberPaymentRequest ?? null,
+          matchStatus: invRow.matchStatus as "MATCHED" | "MISMATCHED",
+          mismatchReasons: JSON.parse(invRow.mismatchReasonsJson) as string[],
+          approved: invRow.approved === 1,
+          approvedBy: invRow.approvedBy ?? null,
+          approvedAt: invRow.approvedAt ?? null,
+          createdAt: invRow.createdAt,
+          updatedAt: invRow.updatedAt,
         }
       : null;
 
-    const payments: PaymentDTO[] = payRows.map(mapPaymentRow);
-    const latestPayment = payments[0] ?? null;
+    const paymentDTOs: PaymentDTO[] = payRows.map(mapPaymentRow);
+    const latestPayment = paymentDTOs[0] ?? null;
 
-    const auditEvents: AuditEventDTO[] = auditRows.map((a) => ({
-      id: Number(a.id),
-      shipmentId: String(a.shipment_id),
-      eventType: String(a.event_type),
-      actor: String(a.actor),
-      summary: String(a.summary),
-      details: a.details_json
-        ? (JSON.parse(String(a.details_json)) as Record<string, unknown>)
+    const auditEventDTOs: AuditEventDTO[] = auditRows.map((a) => ({
+      id: a.id,
+      shipmentId: a.shipmentId,
+      eventType: a.eventType,
+      actor: a.actor,
+      summary: a.summary,
+      details: a.detailsJson
+        ? (JSON.parse(a.detailsJson) as Record<string, unknown>)
         : null,
-      createdAt: String(a.created_at),
+      createdAt: a.createdAt,
     }));
 
-    const status = String(row.status) as ShipmentStatus;
+    const status = row.status as ShipmentStatus;
     const blockingReasons: string[] = [];
     if (status === "DISPUTED") {
-      blockingReasons.push(`Dispute open: ${(row.dispute_reason as string | null) || "Under review"}`);
+      blockingReasons.push(
+        `Dispute open: ${row.disputeReason || "Under review"}`,
+      );
     }
     if (!deliveryProof) {
       blockingReasons.push("Missing proof of delivery (CMR/POD)");
@@ -308,44 +334,55 @@ export class FreightPaymentService {
       }
     }
     if (latestPayment?.status === "UNCERTAIN") {
-      blockingReasons.push("Previous payment outcome is uncertain — reconcile before retrying");
+      blockingReasons.push(
+        "Previous payment outcome is uncertain — reconcile before retrying",
+      );
     }
 
     return {
-      id: String(row.id),
-      reference: String(row.reference),
-      forwarderName: String(row.forwarder_name),
-      carrierName: String(row.carrier_name),
-      carrierCountry: String(row.carrier_country),
-      origin: String(row.origin),
-      destination: String(row.destination),
-      agreedAmountCents: Number(row.agreed_amount_cents),
-      currency: String(row.currency),
-      settlementAmountShannons: String(row.settlement_amount_shannons),
-      settlementAmountCkb: formatShannonsAsCkb(String(row.settlement_amount_shannons)),
-      eurToTestCkbRate: String(row.eur_to_test_ckb_rate),
-      carrierFiberPubkey: (row.carrier_fiber_pubkey as string | null) ?? null,
+      id: row.id,
+      reference: row.reference,
+      forwarderName: row.forwarderName,
+      carrierName: row.carrierName,
+      carrierCountry: row.carrierCountry,
+      origin: row.origin,
+      destination: row.destination,
+      agreedAmountCents: row.agreedAmountCents,
+      currency: row.currency,
+      settlementAmountShannons: row.settlementAmountShannons,
+      settlementAmountCkb: formatShannonsAsCkb(row.settlementAmountShannons),
+      eurToTestCkbRate: row.eurToTestCkbRate,
+      carrierFiberPubkey: row.carrierFiberPubkey ?? null,
       status,
-      disputeReason: (row.dispute_reason as string | null) ?? null,
-      disputedAt: (row.disputed_at as string | null) ?? null,
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
+      disputeReason: row.disputeReason ?? null,
+      disputedAt: row.disputedAt ?? null,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
       deliveryProof,
       invoice,
       latestPayment,
-      payments,
-      auditEvents,
+      payments: paymentDTOs,
+      auditEvents: auditEventDTOs,
       blockingReasons,
     };
   }
 
-  private assertNotLockedByPayment(shipmentId: string): void {
-    const active = this.db
-      .prepare(
-        `SELECT id, status FROM payments
-         WHERE shipment_id = ? AND status IN ('RESERVED', 'IN_FLIGHT', 'UNCERTAIN', 'SUCCEEDED')`,
+  private assertNotLockedByPayment(tx: AppDatabase, shipmentId: string): void {
+    const active = tx
+      .select({ id: payments.id, status: payments.status })
+      .from(payments)
+      .where(
+        and(
+          eq(payments.shipmentId, shipmentId),
+          inArray(payments.status, [
+            "RESERVED",
+            "IN_FLIGHT",
+            "UNCERTAIN",
+            "SUCCEEDED",
+          ]),
+        ),
       )
-      .get(shipmentId) as { id: string; status: string } | undefined;
+      .get();
     if (active) {
       throw new Error(
         `Cannot modify shipment details while payment ${active.id} has status ${active.status}.`,
@@ -365,75 +402,83 @@ export class FreightPaymentService {
     if (!signedBy) throw new Error("Receiver signature/name is required.");
     if (!deliveredAt) throw new Error("Delivery timestamp is required.");
 
-    const shouldAutoPay = withImmediateTransaction(this.db, () => {
-      const shipment = this.db
-        .prepare(`SELECT id, status FROM shipments WHERE id = ?`)
-        .get(shipmentId) as { id: string; status: string } | undefined;
+    const shouldAutoPay = withImmediateTransaction(this.db, (tx) => {
+      const shipment = tx
+        .select({ id: shipments.id, status: shipments.status })
+        .from(shipments)
+        .where(eq(shipments.id, shipmentId))
+        .get();
       if (!shipment) throw new Error(`Shipment ${shipmentId} not found.`);
-      this.assertNotLockedByPayment(shipmentId);
+      this.assertNotLockedByPayment(tx, shipmentId);
 
       const now = new Date().toISOString();
-      const existing = this.db
-        .prepare(`SELECT id FROM delivery_proofs WHERE shipment_id = ?`)
-        .get(shipmentId) as { id: string } | undefined;
+      const existing = tx
+        .select({ id: deliveryProofs.id })
+        .from(deliveryProofs)
+        .where(eq(deliveryProofs.shipmentId, shipmentId))
+        .get();
 
       const podId = existing?.id ?? `pod_${crypto.randomUUID().slice(0, 8)}`;
       if (existing) {
-        this.db
-          .prepare(
-            `UPDATE delivery_proofs
-             SET cmr_number = ?, delivered_at = ?, signed_by = ?, document_hash = ?, notes = ?, recorded_at = ?
-             WHERE shipment_id = ?`,
-          )
-          .run(
+        tx.update(deliveryProofs)
+          .set({
             cmrNumber,
             deliveredAt,
             signedBy,
-            input.documentHash?.trim() || null,
-            input.notes?.trim() || null,
-            now,
-            shipmentId,
-          );
+            documentHash: input.documentHash?.trim() || null,
+            notes: input.notes?.trim() || null,
+            recordedAt: now,
+          })
+          .where(eq(deliveryProofs.shipmentId, shipmentId))
+          .run();
       } else {
-        this.db
-          .prepare(
-            `INSERT INTO delivery_proofs (id, shipment_id, cmr_number, delivered_at, signed_by, document_hash, notes, recorded_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            podId,
+        tx.insert(deliveryProofs)
+          .values({
+            id: podId,
             shipmentId,
             cmrNumber,
             deliveredAt,
             signedBy,
-            input.documentHash?.trim() || null,
-            input.notes?.trim() || null,
-            now,
-          );
+            documentHash: input.documentHash?.trim() || null,
+            notes: input.notes?.trim() || null,
+            recordedAt: now,
+          })
+          .run();
       }
 
       if (shipment.status !== "DISPUTED") {
-        this.db
-          .prepare(`UPDATE shipments SET status = 'DELIVERED', updated_at = ? WHERE id = ?`)
-          .run(now, shipmentId);
+        tx.update(shipments)
+          .set({ status: "DELIVERED", updatedAt: now })
+          .where(eq(shipments.id, shipmentId))
+          .run();
       }
 
       appendAuditEvent(
-        this.db,
+        tx,
         shipmentId,
         "POD_RECORDED",
         actor,
         `Recorded proof of delivery (CMR ${cmrNumber}), signed by ${signedBy}.`,
-        { cmrNumber, deliveredAt, signedBy, documentHash: input.documentHash?.trim() || null },
+        {
+          cmrNumber,
+          deliveredAt,
+          signedBy,
+          documentHash: input.documentHash?.trim() || null,
+        },
       );
 
-      const inv = this.db
-        .prepare(`SELECT match_status, approved FROM carrier_invoices WHERE shipment_id = ?`)
-        .get(shipmentId) as { match_status: string; approved: number } | undefined;
+      const inv = tx
+        .select({
+          matchStatus: carrierInvoices.matchStatus,
+          approved: carrierInvoices.approved,
+        })
+        .from(carrierInvoices)
+        .where(eq(carrierInvoices.shipmentId, shipmentId))
+        .get();
 
       return (
         shipment.status !== "DISPUTED" &&
-        inv?.match_status === "MATCHED" &&
+        inv?.matchStatus === "MATCHED" &&
         inv.approved === 1
       );
     });
@@ -468,22 +513,20 @@ export class FreightPaymentService {
     }
     if (!currency) throw new Error("Invoice currency is required.");
 
-    withImmediateTransaction(this.db, () => {
-      const shipment = this.db
-        .prepare(
-          `SELECT id, reference, carrier_name, agreed_amount_cents, currency FROM shipments WHERE id = ?`,
-        )
-        .get(shipmentId) as
-        | {
-            id: string;
-            reference: string;
-            carrier_name: string;
-            agreed_amount_cents: number;
-            currency: string;
-          }
-        | undefined;
+    withImmediateTransaction(this.db, (tx) => {
+      const shipment = tx
+        .select({
+          id: shipments.id,
+          reference: shipments.reference,
+          carrierName: shipments.carrierName,
+          agreedAmountCents: shipments.agreedAmountCents,
+          currency: shipments.currency,
+        })
+        .from(shipments)
+        .where(eq(shipments.id, shipmentId))
+        .get();
       if (!shipment) throw new Error(`Shipment ${shipmentId} not found.`);
-      this.assertNotLockedByPayment(shipmentId);
+      this.assertNotLockedByPayment(tx, shipmentId);
 
       const evaluation = evaluateInvoiceMatch(shipment, {
         carrierName,
@@ -493,60 +536,56 @@ export class FreightPaymentService {
       });
       const matchStatus = evaluation.matched ? "MATCHED" : "MISMATCHED";
       const now = new Date().toISOString();
-      const existing = this.db
-        .prepare(`SELECT id FROM carrier_invoices WHERE shipment_id = ?`)
-        .get(shipmentId) as { id: string } | undefined;
+      const existing = tx
+        .select({ id: carrierInvoices.id })
+        .from(carrierInvoices)
+        .where(eq(carrierInvoices.shipmentId, shipmentId))
+        .get();
       const invoiceId = existing?.id ?? `inv_${crypto.randomUUID().slice(0, 8)}`;
 
       // Re-registering an invoice always resets approval until re-checked.
       if (existing) {
-        this.db
-          .prepare(
-            `UPDATE carrier_invoices
-             SET invoice_number = ?, carrier_name = ?, order_reference = ?, amount_cents = ?,
-                 currency = ?, fiber_payment_request = ?, match_status = ?, mismatch_reasons_json = ?,
-                 approved = 0, approved_by = NULL, approved_at = NULL, updated_at = ?
-             WHERE shipment_id = ?`,
-          )
-          .run(
+        tx.update(carrierInvoices)
+          .set({
             invoiceNumber,
             carrierName,
             orderReference,
             amountCents,
             currency,
-            input.fiberPaymentRequest?.trim() || null,
+            fiberPaymentRequest: input.fiberPaymentRequest?.trim() || null,
             matchStatus,
-            JSON.stringify(evaluation.reasons),
-            now,
-            shipmentId,
-          );
+            mismatchReasonsJson: JSON.stringify(evaluation.reasons),
+            approved: 0,
+            approvedBy: null,
+            approvedAt: null,
+            updatedAt: now,
+          })
+          .where(eq(carrierInvoices.shipmentId, shipmentId))
+          .run();
       } else {
-        this.db
-          .prepare(
-            `INSERT INTO carrier_invoices
-              (id, shipment_id, invoice_number, carrier_name, order_reference, amount_cents,
-               currency, fiber_payment_request, match_status, mismatch_reasons_json,
-               approved, approved_by, approved_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?)`,
-          )
-          .run(
-            invoiceId,
+        tx.insert(carrierInvoices)
+          .values({
+            id: invoiceId,
             shipmentId,
             invoiceNumber,
             carrierName,
             orderReference,
             amountCents,
             currency,
-            input.fiberPaymentRequest?.trim() || null,
+            fiberPaymentRequest: input.fiberPaymentRequest?.trim() || null,
             matchStatus,
-            JSON.stringify(evaluation.reasons),
-            now,
-            now,
-          );
+            mismatchReasonsJson: JSON.stringify(evaluation.reasons),
+            approved: 0,
+            approvedBy: null,
+            approvedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
       }
 
       appendAuditEvent(
-        this.db,
+        tx,
         shipmentId,
         evaluation.matched ? "INVOICE_MATCHED" : "INVOICE_MISMATCHED",
         actor,
@@ -564,48 +603,59 @@ export class FreightPaymentService {
     shipmentId: string,
     actor = "finance-director",
   ): Promise<{ shipment: ShipmentDTO; paymentAttempt: PaymentAttemptResult | null }> {
-    const shouldAutoPay = withImmediateTransaction(this.db, () => {
-      const shipment = this.db
-        .prepare(`SELECT id, status FROM shipments WHERE id = ?`)
-        .get(shipmentId) as { id: string; status: string } | undefined;
+    const shouldAutoPay = withImmediateTransaction(this.db, (tx) => {
+      const shipment = tx
+        .select({ id: shipments.id, status: shipments.status })
+        .from(shipments)
+        .where(eq(shipments.id, shipmentId))
+        .get();
       if (!shipment) throw new Error(`Shipment ${shipmentId} not found.`);
 
-      const invoice = this.db
-        .prepare(`SELECT id, invoice_number, match_status, mismatch_reasons_json FROM carrier_invoices WHERE shipment_id = ?`)
-        .get(shipmentId) as
-        | { id: string; invoice_number: string; match_status: string; mismatch_reasons_json: string }
-        | undefined;
+      const invoice = tx
+        .select({
+          id: carrierInvoices.id,
+          invoiceNumber: carrierInvoices.invoiceNumber,
+          matchStatus: carrierInvoices.matchStatus,
+          mismatchReasonsJson: carrierInvoices.mismatchReasonsJson,
+        })
+        .from(carrierInvoices)
+        .where(eq(carrierInvoices.shipmentId, shipmentId))
+        .get();
       if (!invoice) {
         throw new Error("Register a carrier invoice before approving.");
       }
-      if (invoice.match_status !== "MATCHED") {
-        const reasons = JSON.parse(invoice.mismatch_reasons_json) as string[];
+      if (invoice.matchStatus !== "MATCHED") {
+        const reasons = JSON.parse(invoice.mismatchReasonsJson) as string[];
         throw new Error(
-          `Cannot approve mismatched invoice ${invoice.invoice_number}: ${reasons.join(" ")}`,
+          `Cannot approve mismatched invoice ${invoice.invoiceNumber}: ${reasons.join(" ")}`,
         );
       }
 
       const now = new Date().toISOString();
-      this.db
-        .prepare(
-          `UPDATE carrier_invoices
-           SET approved = 1, approved_by = ?, approved_at = ?, updated_at = ?
-           WHERE shipment_id = ?`,
-        )
-        .run(actor, now, now, shipmentId);
+      tx.update(carrierInvoices)
+        .set({
+          approved: 1,
+          approvedBy: actor,
+          approvedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(carrierInvoices.shipmentId, shipmentId))
+        .run();
 
       appendAuditEvent(
-        this.db,
+        tx,
         shipmentId,
         "INVOICE_APPROVED",
         actor,
-        `Approved invoice ${invoice.invoice_number} for payout once delivery & dispute checks clear.`,
-        { invoiceNumber: invoice.invoice_number },
+        `Approved invoice ${invoice.invoiceNumber} for payout once delivery & dispute checks clear.`,
+        { invoiceNumber: invoice.invoiceNumber },
       );
 
-      const pod = this.db
-        .prepare(`SELECT id FROM delivery_proofs WHERE shipment_id = ?`)
-        .get(shipmentId) as { id: string } | undefined;
+      const pod = tx
+        .select({ id: deliveryProofs.id })
+        .from(deliveryProofs)
+        .where(eq(deliveryProofs.shipmentId, shipmentId))
+        .get();
 
       return shipment.status !== "DISPUTED" && Boolean(pod);
     });
@@ -625,23 +675,29 @@ export class FreightPaymentService {
     const trimmed = reason.trim();
     if (!trimmed) throw new Error("Dispute reason is required.");
 
-    withImmediateTransaction(this.db, () => {
-      const shipment = this.db
-        .prepare(`SELECT id, status FROM shipments WHERE id = ?`)
-        .get(shipmentId) as { id: string; status: string } | undefined;
+    withImmediateTransaction(this.db, (tx) => {
+      const shipment = tx
+        .select({ id: shipments.id, status: shipments.status })
+        .from(shipments)
+        .where(eq(shipments.id, shipmentId))
+        .get();
       if (!shipment) throw new Error(`Shipment ${shipmentId} not found.`);
       if (shipment.status === "PAID") {
         throw new Error("Cannot raise a dispute after payment has already settled.");
       }
       const now = new Date().toISOString();
-      this.db
-        .prepare(
-          `UPDATE shipments SET status = 'DISPUTED', dispute_reason = ?, disputed_at = ?, updated_at = ? WHERE id = ?`,
-        )
-        .run(trimmed, now, now, shipmentId);
+      tx.update(shipments)
+        .set({
+          status: "DISPUTED",
+          disputeReason: trimmed,
+          disputedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(shipments.id, shipmentId))
+        .run();
 
       appendAuditEvent(
-        this.db,
+        tx,
         shipmentId,
         "DISPUTE_RAISED",
         actor,
@@ -658,27 +714,35 @@ export class FreightPaymentService {
     resolutionNote: string,
     actor = "operations",
   ): ShipmentDTO {
-    withImmediateTransaction(this.db, () => {
-      const shipment = this.db
-        .prepare(`SELECT id, status FROM shipments WHERE id = ?`)
-        .get(shipmentId) as { id: string; status: string } | undefined;
+    withImmediateTransaction(this.db, (tx) => {
+      const shipment = tx
+        .select({ id: shipments.id, status: shipments.status })
+        .from(shipments)
+        .where(eq(shipments.id, shipmentId))
+        .get();
       if (!shipment) throw new Error(`Shipment ${shipmentId} not found.`);
       if (shipment.status !== "DISPUTED") {
         throw new Error("Shipment is not currently disputed.");
       }
-      const pod = this.db
-        .prepare(`SELECT id FROM delivery_proofs WHERE shipment_id = ?`)
-        .get(shipmentId) as { id: string } | undefined;
+      const pod = tx
+        .select({ id: deliveryProofs.id })
+        .from(deliveryProofs)
+        .where(eq(deliveryProofs.shipmentId, shipmentId))
+        .get();
       const nextStatus: ShipmentStatus = pod ? "DELIVERED" : "REGISTERED";
       const now = new Date().toISOString();
-      this.db
-        .prepare(
-          `UPDATE shipments SET status = ?, dispute_reason = NULL, disputed_at = NULL, updated_at = ? WHERE id = ?`,
-        )
-        .run(nextStatus, now, shipmentId);
+      tx.update(shipments)
+        .set({
+          status: nextStatus,
+          disputeReason: null,
+          disputedAt: null,
+          updatedAt: now,
+        })
+        .where(eq(shipments.id, shipmentId))
+        .run();
 
       appendAuditEvent(
-        this.db,
+        tx,
         shipmentId,
         "DISPUTE_RESOLVED",
         actor,
@@ -702,7 +766,6 @@ export class FreightPaymentService {
   ): Promise<PaymentAttemptResult> {
     const activeRail = this.getActiveRail();
 
-    // Phase A: Atomic gate validation & reservation in SQLite
     type ReserveOutcome =
       | {
           reserved: true;
@@ -716,26 +779,38 @@ export class FreightPaymentService {
           result: PaymentAttemptResult;
         };
 
-    const reserve: ReserveOutcome = withImmediateTransaction(this.db, () => {
-      const shipment = this.db
-        .prepare(`SELECT * FROM shipments WHERE id = ?`)
-        .get(shipmentId) as Record<string, unknown> | undefined;
+    const reserve: ReserveOutcome = withImmediateTransaction(this.db, (tx) => {
+      const shipment = tx
+        .select()
+        .from(shipments)
+        .where(eq(shipments.id, shipmentId))
+        .get();
       if (!shipment) {
         throw new Error(`Shipment ${shipmentId} not found.`);
       }
 
-      const existingActive = this.db
-        .prepare(
-          `SELECT * FROM payments
-           WHERE shipment_id = ? AND status IN ('RESERVED', 'IN_FLIGHT', 'UNCERTAIN', 'SUCCEEDED')
-           ORDER BY created_at DESC LIMIT 1`,
+      const existingActive = tx
+        .select()
+        .from(payments)
+        .where(
+          and(
+            eq(payments.shipmentId, shipmentId),
+            inArray(payments.status, [
+              "RESERVED",
+              "IN_FLIGHT",
+              "UNCERTAIN",
+              "SUCCEEDED",
+            ]),
+          ),
         )
-        .get(shipmentId) as Record<string, unknown> | undefined;
+        .orderBy(desc(payments.createdAt))
+        .limit(1)
+        .get();
 
       if (existingActive) {
         const dto = mapPaymentRow(existingActive);
         appendAuditEvent(
-          this.db,
+          tx,
           shipmentId,
           "DUPLICATE_PAYMENT_PREVENTED",
           actor,
@@ -753,52 +828,56 @@ export class FreightPaymentService {
         };
       }
 
-      if (String(shipment.status) === "DISPUTED") {
-        const msg = `Payment blocked: dispute is open (${String(shipment.dispute_reason ?? "")}).`;
-        appendAuditEvent(this.db, shipmentId, "PAYMENT_BLOCKED", actor, msg);
+      if (shipment.status === "DISPUTED") {
+        const msg = `Payment blocked: dispute is open (${shipment.disputeReason ?? ""}).`;
+        appendAuditEvent(tx, shipmentId, "PAYMENT_BLOCKED", actor, msg);
         return {
           reserved: false,
           result: { ok: false, code: "BLOCKED_DISPUTED", message: msg },
         };
       }
 
-      const pod = this.db
-        .prepare(`SELECT id FROM delivery_proofs WHERE shipment_id = ?`)
-        .get(shipmentId) as { id: string } | undefined;
+      const pod = tx
+        .select({ id: deliveryProofs.id })
+        .from(deliveryProofs)
+        .where(eq(deliveryProofs.shipmentId, shipmentId))
+        .get();
       if (!pod) {
         const msg = "Payment blocked: missing proof of delivery (CMR/POD).";
-        appendAuditEvent(this.db, shipmentId, "PAYMENT_BLOCKED", actor, msg);
+        appendAuditEvent(tx, shipmentId, "PAYMENT_BLOCKED", actor, msg);
         return {
           reserved: false,
           result: { ok: false, code: "BLOCKED_MISSING_POD", message: msg },
         };
       }
 
-      const invoice = this.db
-        .prepare(`SELECT * FROM carrier_invoices WHERE shipment_id = ?`)
-        .get(shipmentId) as Record<string, unknown> | undefined;
+      const invoice = tx
+        .select()
+        .from(carrierInvoices)
+        .where(eq(carrierInvoices.shipmentId, shipmentId))
+        .get();
       if (!invoice) {
         const msg = "Payment blocked: carrier invoice has not been registered.";
-        appendAuditEvent(this.db, shipmentId, "PAYMENT_BLOCKED", actor, msg);
+        appendAuditEvent(tx, shipmentId, "PAYMENT_BLOCKED", actor, msg);
         return {
           reserved: false,
           result: { ok: false, code: "BLOCKED_MISSING_INVOICE", message: msg },
         };
       }
 
-      if (String(invoice.match_status) !== "MATCHED") {
-        const reasons = JSON.parse(String(invoice.mismatch_reasons_json)) as string[];
+      if (invoice.matchStatus !== "MATCHED") {
+        const reasons = JSON.parse(invoice.mismatchReasonsJson) as string[];
         const msg = `Payment blocked: invoice mismatch (${reasons.join(" ")}).`;
-        appendAuditEvent(this.db, shipmentId, "PAYMENT_BLOCKED", actor, msg);
+        appendAuditEvent(tx, shipmentId, "PAYMENT_BLOCKED", actor, msg);
         return {
           reserved: false,
           result: { ok: false, code: "BLOCKED_INVOICE_MISMATCH", message: msg },
         };
       }
 
-      if (Number(invoice.approved) !== 1) {
+      if (invoice.approved !== 1) {
         const msg = "Payment blocked: invoice has not been approved.";
-        appendAuditEvent(this.db, shipmentId, "PAYMENT_BLOCKED", actor, msg);
+        appendAuditEvent(tx, shipmentId, "PAYMENT_BLOCKED", actor, msg);
         return {
           reserved: false,
           result: { ok: false, code: "BLOCKED_INVOICE_UNAPPROVED", message: msg },
@@ -807,32 +886,34 @@ export class FreightPaymentService {
 
       const paymentId = `pay_${crypto.randomUUID().slice(0, 8)}`;
       const now = new Date().toISOString();
-      const amountStr = String(shipment.settlement_amount_shannons);
+      const amountStr = shipment.settlementAmountShannons;
 
-      this.db
-        .prepare(
-          `INSERT INTO payments
-            (id, shipment_id, invoice_id, mode, commercial_amount_cents, commercial_currency,
-             settlement_asset_label, settlement_amount_shannons, status,
-             fiber_payment_hash, fiber_payment_preimage, fiber_invoice_address, fiber_fee_shannons,
-             failure_code, failure_reason, created_at, updated_at, settled_at, reconciled_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RESERVED', NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL, NULL)`,
-        )
-        .run(
-          paymentId,
+      tx.insert(payments)
+        .values({
+          id: paymentId,
           shipmentId,
-          String(invoice.id),
-          activeRail.mode,
-          Number(shipment.agreed_amount_cents),
-          String(shipment.currency),
-          activeRail.assetLabel,
-          amountStr,
-          now,
-          now,
-        );
+          invoiceId: invoice.id,
+          mode: activeRail.mode,
+          commercialAmountCents: shipment.agreedAmountCents,
+          commercialCurrency: shipment.currency,
+          settlementAssetLabel: activeRail.assetLabel,
+          settlementAmountShannons: amountStr,
+          status: "RESERVED",
+          fiberPaymentHash: null,
+          fiberPaymentPreimage: null,
+          fiberInvoiceAddress: null,
+          fiberFeeShannons: null,
+          failureCode: null,
+          failureReason: null,
+          createdAt: now,
+          updatedAt: now,
+          settledAt: null,
+          reconciledAt: null,
+        })
+        .run();
 
       appendAuditEvent(
-        this.db,
+        tx,
         shipmentId,
         "PAYMENT_RESERVED",
         actor,
@@ -844,7 +925,7 @@ export class FreightPaymentService {
         reserved: true,
         paymentId,
         amountShannons: BigInt(amountStr),
-        providedInvoice: (invoice.fiber_payment_request as string | null) ?? null,
+        providedInvoice: invoice.fiberPaymentRequest ?? null,
         mode: activeRail.mode,
       };
     });
@@ -861,18 +942,21 @@ export class FreightPaymentService {
       reason: string,
     ): PaymentAttemptResult => {
       const now = new Date().toISOString();
-      withImmediateTransaction(this.db, () => {
-        this.db
-          .prepare(
-            `UPDATE payments
-             SET status = 'FAILED', failure_code = ?, failure_reason = ?, updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(code, reason, now, reserve.paymentId);
-        this.db
-          .prepare(`UPDATE shipments SET status = 'PAYMENT_FAILED', updated_at = ? WHERE id = ?`)
-          .run(now, shipmentId);
-        appendAuditEvent(this.db, shipmentId, "PAYMENT_FAILED", actor, reason, {
+      withImmediateTransaction(this.db, (tx) => {
+        tx.update(payments)
+          .set({
+            status: "FAILED",
+            failureCode: code,
+            failureReason: reason,
+            updatedAt: now,
+          })
+          .where(eq(payments.id, reserve.paymentId))
+          .run();
+        tx.update(shipments)
+          .set({ status: "PAYMENT_FAILED", updatedAt: now })
+          .where(eq(shipments.id, shipmentId))
+          .run();
+        appendAuditEvent(tx, shipmentId, "PAYMENT_FAILED", actor, reason, {
           paymentId: reserve.paymentId,
           code,
         });
@@ -909,19 +993,17 @@ export class FreightPaymentService {
     }
 
     // Phase B3: Persist IN_FLIGHT + payment_hash BEFORE dispatching!
-    // If process crashes after this point, startup recovery safely marks UNCERTAIN.
     const inFlightAt = new Date().toISOString();
-    withImmediateTransaction(this.db, () => {
-      this.db
-        .prepare(
-          `UPDATE payments
-           SET status = 'IN_FLIGHT',
-               fiber_payment_hash = ?,
-               fiber_invoice_address = ?,
-               updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(prepared.paymentHash, prepared.invoiceAddress, inFlightAt, reserve.paymentId);
+    withImmediateTransaction(this.db, (tx) => {
+      tx.update(payments)
+        .set({
+          status: "IN_FLIGHT",
+          fiberPaymentHash: prepared.paymentHash,
+          fiberInvoiceAddress: prepared.invoiceAddress,
+          updatedAt: inFlightAt,
+        })
+        .where(eq(payments.id, reserve.paymentId))
+        .run();
     });
 
     // Phase B4: Execute payment
@@ -933,33 +1015,26 @@ export class FreightPaymentService {
 
     const finishedAt = new Date().toISOString();
     if (exec.outcome === "SUCCEEDED") {
-      withImmediateTransaction(this.db, () => {
-        this.db
-          .prepare(
-            `UPDATE payments
-             SET status = 'SUCCEEDED',
-                 fiber_payment_hash = ?,
-                 fiber_payment_preimage = ?,
-                 fiber_fee_shannons = ?,
-                 failure_code = NULL,
-                 failure_reason = NULL,
-                 settled_at = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(
-            exec.paymentHash,
-            exec.paymentPreimage,
-            exec.feeShannons,
-            finishedAt,
-            finishedAt,
-            reserve.paymentId,
-          );
-        this.db
-          .prepare(`UPDATE shipments SET status = 'PAID', updated_at = ? WHERE id = ?`)
-          .run(finishedAt, shipmentId);
+      withImmediateTransaction(this.db, (tx) => {
+        tx.update(payments)
+          .set({
+            status: "SUCCEEDED",
+            fiberPaymentHash: exec.paymentHash,
+            fiberPaymentPreimage: exec.paymentPreimage,
+            fiberFeeShannons: exec.feeShannons,
+            failureCode: null,
+            failureReason: null,
+            settledAt: finishedAt,
+            updatedAt: finishedAt,
+          })
+          .where(eq(payments.id, reserve.paymentId))
+          .run();
+        tx.update(shipments)
+          .set({ status: "PAID", updatedAt: finishedAt })
+          .where(eq(shipments.id, shipmentId))
+          .run();
         appendAuditEvent(
-          this.db,
+          tx,
           shipmentId,
           "PAYMENT_SUCCEEDED",
           actor,
@@ -983,22 +1058,22 @@ export class FreightPaymentService {
     }
 
     if (exec.outcome === "UNCERTAIN") {
-      withImmediateTransaction(this.db, () => {
-        this.db
-          .prepare(
-            `UPDATE payments
-             SET status = 'UNCERTAIN',
-                 failure_code = 'TIMEOUT_UNCERTAIN',
-                 failure_reason = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(exec.reason, finishedAt, reserve.paymentId);
-        this.db
-          .prepare(`UPDATE shipments SET status = 'PAYMENT_UNCERTAIN', updated_at = ? WHERE id = ?`)
-          .run(finishedAt, shipmentId);
+      withImmediateTransaction(this.db, (tx) => {
+        tx.update(payments)
+          .set({
+            status: "UNCERTAIN",
+            failureCode: "TIMEOUT_UNCERTAIN",
+            failureReason: exec.reason,
+            updatedAt: finishedAt,
+          })
+          .where(eq(payments.id, reserve.paymentId))
+          .run();
+        tx.update(shipments)
+          .set({ status: "PAYMENT_UNCERTAIN", updatedAt: finishedAt })
+          .where(eq(shipments.id, shipmentId))
+          .run();
         appendAuditEvent(
-          this.db,
+          tx,
           shipmentId,
           "PAYMENT_UNCERTAIN",
           actor,
@@ -1024,17 +1099,21 @@ export class FreightPaymentService {
     paymentId?: string,
     actor = "operations",
   ): Promise<PaymentAttemptResult> {
-    const row = (
-      paymentId
-        ? this.db
-            .prepare(`SELECT * FROM payments WHERE id = ? AND shipment_id = ?`)
-            .get(paymentId, shipmentId)
-        : this.db
-            .prepare(
-              `SELECT * FROM payments WHERE shipment_id = ? ORDER BY created_at DESC LIMIT 1`,
-            )
-            .get(shipmentId)
-    ) as Record<string, unknown> | undefined;
+    const row = paymentId
+      ? this.db
+          .select()
+          .from(payments)
+          .where(
+            and(eq(payments.id, paymentId), eq(payments.shipmentId, shipmentId)),
+          )
+          .get()
+      : this.db
+          .select()
+          .from(payments)
+          .where(eq(payments.shipmentId, shipmentId))
+          .orderBy(desc(payments.createdAt))
+          .limit(1)
+          .get();
 
     if (!row) {
       throw new Error(`No payment found for shipment ${shipmentId}.`);
@@ -1051,38 +1130,41 @@ export class FreightPaymentService {
       };
     }
     if (dto.status !== "UNCERTAIN" && dto.status !== "IN_FLIGHT") {
-      throw new Error(`Only UNCERTAIN or IN_FLIGHT payments can be reconciled (current: ${dto.status}).`);
+      throw new Error(
+        `Only UNCERTAIN or IN_FLIGHT payments can be reconciled (current: ${dto.status}).`,
+      );
     }
     if (!dto.fiberPaymentHash) {
       throw new Error(`Payment ${dto.id} has no payment hash to reconcile.`);
     }
 
-    // Reconcile against the EXACT rail that originally dispatched this payment.
     const rail = this.rails[dto.mode];
-    const outcome = await rail.reconcilePayment({ paymentHash: dto.fiberPaymentHash });
+    const outcome = await rail.reconcilePayment({
+      paymentHash: dto.fiberPaymentHash,
+    });
     const now = new Date().toISOString();
 
     if (outcome.outcome === "SUCCEEDED") {
-      withImmediateTransaction(this.db, () => {
-        this.db
-          .prepare(
-            `UPDATE payments
-             SET status = 'SUCCEEDED',
-                 fiber_payment_preimage = ?,
-                 fiber_fee_shannons = ?,
-                 failure_code = NULL,
-                 failure_reason = NULL,
-                 settled_at = COALESCE(settled_at, ?),
-                 reconciled_at = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(outcome.paymentPreimage, outcome.feeShannons, now, now, now, dto.id);
-        this.db
-          .prepare(`UPDATE shipments SET status = 'PAID', updated_at = ? WHERE id = ?`)
-          .run(now, shipmentId);
+      withImmediateTransaction(this.db, (tx) => {
+        tx.update(payments)
+          .set({
+            status: "SUCCEEDED",
+            fiberPaymentPreimage: outcome.paymentPreimage,
+            fiberFeeShannons: outcome.feeShannons,
+            failureCode: null,
+            failureReason: null,
+            settledAt: dto.settledAt ?? now,
+            reconciledAt: now,
+            updatedAt: now,
+          })
+          .where(eq(payments.id, dto.id))
+          .run();
+        tx.update(shipments)
+          .set({ status: "PAID", updatedAt: now })
+          .where(eq(shipments.id, shipmentId))
+          .run();
         appendAuditEvent(
-          this.db,
+          tx,
           shipmentId,
           "PAYMENT_RECONCILED_PAID",
           actor,
@@ -1101,23 +1183,23 @@ export class FreightPaymentService {
     }
 
     if (outcome.outcome === "FAILED") {
-      withImmediateTransaction(this.db, () => {
-        this.db
-          .prepare(
-            `UPDATE payments
-             SET status = 'FAILED',
-                 failure_code = ?,
-                 failure_reason = ?,
-                 reconciled_at = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(outcome.code, outcome.reason, now, now, dto.id);
-        this.db
-          .prepare(`UPDATE shipments SET status = 'PAYMENT_FAILED', updated_at = ? WHERE id = ?`)
-          .run(now, shipmentId);
+      withImmediateTransaction(this.db, (tx) => {
+        tx.update(payments)
+          .set({
+            status: "FAILED",
+            failureCode: outcome.code,
+            failureReason: outcome.reason,
+            reconciledAt: now,
+            updatedAt: now,
+          })
+          .where(eq(payments.id, dto.id))
+          .run();
+        tx.update(shipments)
+          .set({ status: "PAYMENT_FAILED", updatedAt: now })
+          .where(eq(shipments.id, shipmentId))
+          .run();
         appendAuditEvent(
-          this.db,
+          tx,
           shipmentId,
           "PAYMENT_RECONCILED_FAILED",
           actor,
@@ -1154,28 +1236,27 @@ export class FreightPaymentService {
   }
 }
 
-function mapPaymentRow(row: Record<string, unknown>): PaymentDTO {
-  const shannons = String(row.settlement_amount_shannons);
+function mapPaymentRow(row: PaymentRow): PaymentDTO {
   return {
-    id: String(row.id),
-    shipmentId: String(row.shipment_id),
-    invoiceId: String(row.invoice_id),
-    mode: String(row.mode) as PaymentMode,
-    commercialAmountCents: Number(row.commercial_amount_cents),
-    commercialCurrency: String(row.commercial_currency),
-    settlementAssetLabel: String(row.settlement_asset_label),
-    settlementAmountShannons: shannons,
-    settlementAmountCkb: formatShannonsAsCkb(shannons),
-    status: String(row.status) as PaymentDTO["status"],
-    fiberPaymentHash: (row.fiber_payment_hash as string | null) ?? null,
-    fiberPaymentPreimage: (row.fiber_payment_preimage as string | null) ?? null,
-    fiberInvoiceAddress: (row.fiber_invoice_address as string | null) ?? null,
-    fiberFeeShannons: (row.fiber_fee_shannons as string | null) ?? null,
-    failureCode: (row.failure_code as string | null) ?? null,
-    failureReason: (row.failure_reason as string | null) ?? null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-    settledAt: (row.settled_at as string | null) ?? null,
-    reconciledAt: (row.reconciled_at as string | null) ?? null,
+    id: row.id,
+    shipmentId: row.shipmentId,
+    invoiceId: row.invoiceId,
+    mode: row.mode as PaymentMode,
+    commercialAmountCents: row.commercialAmountCents,
+    commercialCurrency: row.commercialCurrency,
+    settlementAssetLabel: row.settlementAssetLabel,
+    settlementAmountShannons: row.settlementAmountShannons,
+    settlementAmountCkb: formatShannonsAsCkb(row.settlementAmountShannons),
+    status: row.status as PaymentDTO["status"],
+    fiberPaymentHash: row.fiberPaymentHash ?? null,
+    fiberPaymentPreimage: row.fiberPaymentPreimage ?? null,
+    fiberInvoiceAddress: row.fiberInvoiceAddress ?? null,
+    fiberFeeShannons: row.fiberFeeShannons ?? null,
+    failureCode: row.failureCode ?? null,
+    failureReason: row.failureReason ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    settledAt: row.settledAt ?? null,
+    reconciledAt: row.reconciledAt ?? null,
   };
 }
