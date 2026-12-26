@@ -1,5 +1,7 @@
+"use client";
+
 import React from "react";
-import { formatCents, type ShipmentDTO } from "../../../shared/types";
+import { formatCents, type ShipmentDTO } from "../shared/types";
 
 interface AccountantPanelProps {
   shipments: ShipmentDTO[];

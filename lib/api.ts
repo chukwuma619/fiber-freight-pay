@@ -6,7 +6,7 @@ import type {
   RecordPodInput,
   RegisterInvoiceInput,
   ShipmentDTO,
-} from "../../shared/types";
+} from "../shared/types";
 
 async function parseJson<T>(res: Response): Promise<T> {
   const data = (await res.json()) as T & { error?: string; message?: string };

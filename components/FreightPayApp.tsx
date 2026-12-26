@@ -1,3 +1,5 @@
+"use client";
+
 import React, { useCallback, useEffect, useState } from "react";
 import type {
   AppConfigDTO,
@@ -7,14 +9,14 @@ import type {
   RecordPodInput,
   RegisterInvoiceInput,
   ShipmentDTO,
-} from "../../shared/types";
-import * as api from "./api";
-import { AccountantPanel } from "./components/AccountantPanel";
-import { ModeBanner } from "./components/ModeBanner";
-import { NewShipmentForm } from "./components/NewShipmentForm";
-import { ShipmentDetail } from "./components/ShipmentDetail";
+} from "../shared/types";
+import * as api from "../lib/api";
+import { AccountantPanel } from "./AccountantPanel";
+import { ModeBanner } from "./ModeBanner";
+import { NewShipmentForm } from "./NewShipmentForm";
+import { ShipmentDetail } from "./ShipmentDetail";
 
-export const App: React.FC = () => {
+export const FreightPayApp: React.FC = () => {
   const [config, setConfig] = useState<AppConfigDTO | null>(null);
   const [shipments, setShipments] = useState<ShipmentDTO[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);

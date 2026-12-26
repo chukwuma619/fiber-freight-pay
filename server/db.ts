@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_EUR_TO_TEST_CKB_RATE, type PaymentMode } from "../shared/types.js";
+import { DEFAULT_EUR_TO_TEST_CKB_RATE, type PaymentMode } from "../shared/types";
 
 export const DEFAULT_SIM_BALANCE_SHANNONS = "10000000000"; // 100 Test CKB
 

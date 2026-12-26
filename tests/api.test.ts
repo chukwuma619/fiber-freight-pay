@@ -1,36 +1,46 @@
-import type http from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createApp, type AppInstance } from "../server/app.js";
+import { GET as getAccountantCsv } from "../app/api/accountant/export.csv/route";
+import { GET as getConfig } from "../app/api/config/route";
+import { POST as postApprove } from "../app/api/shipments/[id]/approve/route";
+import { POST as postInvoice } from "../app/api/shipments/[id]/invoice/route";
+import { POST as postPay } from "../app/api/shipments/[id]/pay/route";
+import { POST as postPod } from "../app/api/shipments/[id]/pod/route";
+import { POST as postShipment } from "../app/api/shipments/route";
+import {
+  createRuntime,
+  setRuntimeForTesting,
+  type AppRuntime,
+} from "../server/runtime";
 
-describe("HTTP API end-to-end", () => {
-  let inst: AppInstance;
-  let server: http.Server;
-  let baseUrl: string;
+function makeJsonRequest(url: string, body: unknown): Request {
+  return new Request(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
 
-  beforeEach(async () => {
-    inst = createApp({ dbPath: ":memory:" });
-    await new Promise<void>((resolve) => {
-      server = inst.app.listen(0, "127.0.0.1", () => resolve());
-    });
-    const addr = server.address() as { port: number };
-    baseUrl = `http://127.0.0.1:${addr.port}`;
+describe("Next.js API route handlers end-to-end", () => {
+  let runtime: AppRuntime;
+
+  beforeEach(() => {
+    runtime = createRuntime({ dbPath: ":memory:" });
+    setRuntimeForTesting(runtime);
   });
 
-  afterEach(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    inst.close();
+  afterEach(() => {
+    setRuntimeForTesting(null);
+    runtime.close();
   });
 
   it("runs complete Bucharest -> Belgrade shipment flow and exports accountant CSV", async () => {
-    const cfgRes = await fetch(`${baseUrl}/api/config`);
+    const cfgRes = await getConfig();
     expect(cfgRes.status).toBe(200);
     const cfg = (await cfgRes.json()) as { paymentMode: string };
     expect(cfg.paymentMode).toBe("SIMULATED");
 
-    const createRes = await fetch(`${baseUrl}/api/shipments`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const createRes = await postShipment(
+      makeJsonRequest("http://127.0.0.1/api/shipments", {
         reference: "TO-2026-API-1",
         forwarderName: "Danube Freight Forwarding SRL",
         carrierName: "Balkan Road Express DOO",
@@ -40,39 +50,39 @@ describe("HTTP API end-to-end", () => {
         agreedAmountCents: 185000,
         currency: "EUR",
       }),
-    });
+    );
     expect(createRes.status).toBe(201);
     const { shipment } = (await createRes.json()) as { shipment: { id: string } };
+    const context = { params: Promise.resolve({ id: shipment.id }) };
 
-    const podRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/pod`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const podRes = await postPod(
+      makeJsonRequest(`http://127.0.0.1/api/shipments/${shipment.id}/pod`, {
         cmrNumber: "CMR-API-1",
         deliveredAt: "2026-12-26T11:00:00.000Z",
         signedBy: "Marko Petrovic",
       }),
-    });
+      context,
+    );
     expect(podRes.status).toBe(200);
 
-    const invRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/invoice`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const invRes = await postInvoice(
+      makeJsonRequest(`http://127.0.0.1/api/shipments/${shipment.id}/invoice`, {
         invoiceNumber: "INV-API-1",
         carrierName: "Balkan Road Express DOO",
         orderReference: "TO-2026-API-1",
         amountCents: 185000,
         currency: "EUR",
       }),
-    });
+      context,
+    );
     expect(invRes.status).toBe(200);
 
-    const approveRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/approve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ actor: "gerard-director" }),
-    });
+    const approveRes = await postApprove(
+      makeJsonRequest(`http://127.0.0.1/api/shipments/${shipment.id}/approve`, {
+        actor: "gerard-director",
+      }),
+      context,
+    );
     expect(approveRes.status).toBe(200);
     const approved = (await approveRes.json()) as {
       paymentAttempt: { ok: boolean; code: string };
@@ -82,14 +92,17 @@ describe("HTTP API end-to-end", () => {
     expect(approved.paymentAttempt.code).toBe("PAID");
     expect(approved.shipment.status).toBe("PAID");
 
-    // Duplicate payment attempt returns 409
-    const dupRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/pay`, {
-      method: "POST",
-    });
+    // Duplicate payment attempt with empty POST body returns 409
+    const dupRes = await postPay(
+      new Request(`http://127.0.0.1/api/shipments/${shipment.id}/pay`, {
+        method: "POST",
+      }),
+      context,
+    );
     expect(dupRes.status).toBe(409);
 
     // Accountant CSV endpoint
-    const csvRes = await fetch(`${baseUrl}/api/accountant/export.csv`);
+    const csvRes = await getAccountantCsv();
     expect(csvRes.status).toBe(200);
     expect(csvRes.headers.get("content-type")).toContain("text/csv");
     const csvText = await csvRes.text();

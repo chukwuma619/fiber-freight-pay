@@ -2,14 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildAccountantCsv, ACCOUNTANT_CSV_HEADERS, escapeCsvCell } from "../server/csv.js";
-import { openDatabase, recoverInFlightPayments } from "../server/db.js";
+import { buildAccountantCsv, ACCOUNTANT_CSV_HEADERS, escapeCsvCell } from "../server/csv";
+import { openDatabase, recoverInFlightPayments } from "../server/db";
 import {
   FiberTestnetPaymentRail,
   SimulatedPaymentRail,
   type PaymentRail,
-} from "../server/payment-rail.js";
-import { FreightPaymentService } from "../server/service.js";
+} from "../server/payment-rail";
+import { FreightPaymentService } from "../server/service";
 
 function makeTempDbPath(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ffp-test-"));

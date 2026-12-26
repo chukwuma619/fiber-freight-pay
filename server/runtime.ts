@@ -1,36 +1,35 @@
-import express, { type Express } from "express";
-import fs from "node:fs";
 import path from "node:path";
 import { type DatabaseSync } from "node:sqlite";
-import { openDatabase, recoverInFlightPayments } from "./db.js";
+import { openDatabase, recoverInFlightPayments } from "./db";
 import {
   FiberTestnetPaymentRail,
   SimulatedPaymentRail,
   type PaymentRail,
-} from "./payment-rail.js";
-import { createApiRouter } from "./routes.js";
-import { FreightPaymentService } from "./service.js";
+} from "./payment-rail";
+import { FreightPaymentService } from "./service";
 
-export interface CreateAppOptions {
+export interface RuntimeOptions {
   dbPath?: string;
   forwarderRpcUrl?: string;
   carrierRpcUrl?: string | null;
   rpcTimeoutMs?: number;
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
-  staticDir?: string;
   customRails?: Partial<Record<"SIMULATED" | "FIBER_TESTNET", PaymentRail>>;
 }
 
-export interface AppInstance {
-  app: Express;
+export interface AppRuntime {
   db: DatabaseSync;
   service: FreightPaymentService;
   recoveredCount: number;
   close(): void;
 }
 
-export function createApp(opts: CreateAppOptions = {}): AppInstance {
+declare global {
+  var __fiberFreightRuntime: AppRuntime | undefined;
+}
+
+export function createRuntime(opts: RuntimeOptions = {}): AppRuntime {
   const dbPath =
     opts.dbPath ??
     process.env.DB_PATH ??
@@ -70,24 +69,7 @@ export function createApp(opts: CreateAppOptions = {}): AppInstance {
     { forwarderRpcUrl, carrierRpcUrl },
   );
 
-  const app = express();
-  app.use(express.json({ limit: "1mb" }));
-
-  app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, mode: service.getPaymentMode() });
-  });
-  app.use("/api", createApiRouter(service));
-
-  const staticDir = opts.staticDir ?? path.resolve(process.cwd(), "dist");
-  if (fs.existsSync(staticDir)) {
-    app.use(express.static(staticDir));
-    app.get(/^(?!\/api).*/, (_req, res) => {
-      res.sendFile(path.join(staticDir, "index.html"));
-    });
-  }
-
   return {
-    app,
     db,
     service,
     recoveredCount,
@@ -95,4 +77,41 @@ export function createApp(opts: CreateAppOptions = {}): AppInstance {
       db.close();
     },
   };
+}
+
+export function getRuntime(): AppRuntime {
+  if (!globalThis.__fiberFreightRuntime) {
+    const runtime = createRuntime();
+    if (runtime.recoveredCount > 0) {
+      console.log(
+        `[startup] Recovered ${runtime.recoveredCount} in-flight payment(s) from previous run.`,
+      );
+    }
+    globalThis.__fiberFreightRuntime = runtime;
+  }
+  return globalThis.__fiberFreightRuntime;
+}
+
+export function setRuntimeForTesting(runtime: AppRuntime | null): void {
+  if (runtime === null) {
+    globalThis.__fiberFreightRuntime = undefined;
+  } else {
+    globalThis.__fiberFreightRuntime = runtime;
+  }
+}
+
+export async function readJsonBody(
+  request: Request,
+): Promise<Record<string, unknown>> {
+  const text = await request.text();
+  if (!text.trim()) return {};
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+export function handleRouteError(err: unknown): Response {
+  const message = err instanceof Error ? err.message : String(err);
+  const isUnique = /UNIQUE constraint failed/i.test(message);
+  const isNotFound = /not found/i.test(message);
+  const status = isNotFound ? 404 : isUnique ? 409 : 400;
+  return Response.json({ error: message }, { status });
 }

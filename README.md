@@ -1,6 +1,6 @@
 # Fiber Freight Pay — Prototype v1 (Testnet & Simulated)
 
-A local TypeScript web application prototype built for **Ebube Chukwuma** to review with **Gerard** (Transport & Logistics Director, Romanian market) following the Nervos Talk discussion:
+A local full-stack Next.js (App Router) + TypeScript web application prototype built for **Ebube Chukwuma** to review with **Gerard** (Transport & Logistics Director, Romanian market) following the Nervos Talk discussion:
 <https://talk.nervos.org/t/idea-for-feedback-a-post-quantum-private-dollar-and-ckb-account/11542>.
 
 > **Status:** Local private prototype only. Do **not** treat this as a production payment system or post-quantum private payment system. Never use CKB mainnet — mainnet nodes and `fibb...` invoices are hard-rejected.
@@ -59,7 +59,7 @@ npm run build
 npm start
 ```
 
-Open **http://127.0.0.1:3456**.
+Open **http://127.0.0.1:3000**.
 
 Try the workflow in **Simulated Mode**:
 1. Click **Load Bucharest → Belgrade Example** → **Register Transport Order**.
@@ -70,7 +70,7 @@ Try the workflow in **Simulated Mode**:
 6. Toggle **Simulate network timeout on next payment** in the top banner on a new shipment to test `UNCERTAIN` → **Reconcile Payment Status (No Re-send)**.
 7. Switch to **Accountant Ledger & Scope** and click **Download Full Accountant CSV**.
 
-Development mode (hot reload):
+Development mode (Next.js App Router hot reload):
 ```bash
 npm run dev
 ```
@@ -83,7 +83,7 @@ Verified against `nervosnetwork/fiber` **v0.10.1 / v0.11.0-rc3** JSON-RPC 2.0 AP
 
 ### Environment Variables (`.env.example`)
 ```bash
-PORT=3456
+PORT=3000
 DB_PATH=./data/freight-pay.sqlite
 PAYMENT_MODE=FIBER_TESTNET
 EUR_TO_TEST_CKB_RATE=0.01
@@ -118,7 +118,7 @@ npm test
 Test coverage (`16` tests across `3` suites):
 - `tests/freight-workflow.test.ts` (11 tests): happy paths (both POD-last and approval-last), blocking on missing POD / all 4 invoice mismatches / unapproved invoice / dispute / insufficient funds, sequential duplicate retry blocking, 10 concurrent payment requests, uncertain timeout reconciliation (`Success` and `Failed` with refund), restart recovery of `IN_FLIGHT` payments, and formula-safe accountant CSV export.
 - `tests/fiber-rpc.test.ts` (4 tests): mock JSON-RPC 2.0 Fiber v0.10/v0.11 server verifying exact hex `u64`/`u128` serialization, **zero commercial metadata leaked** in any RPC request body, mainnet `chain_hash` / `Fibb` hard rejection, **no silent fallback** when testnet RPC is offline, and uncertain `send_payment` RPC timeout reconciliation via `get_payment`.
-- `tests/api.test.ts` (1 test): full HTTP API workflow including `409 Conflict` duplicate guard and CSV download endpoint.
+- `tests/api.test.ts` (1 test): full Next.js Route Handler HTTP workflow including `409 Conflict` duplicate guard (with empty POST body) and CSV download endpoint.
 
 ---
 

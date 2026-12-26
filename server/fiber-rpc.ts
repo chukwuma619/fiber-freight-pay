@@ -1,7 +1,7 @@
 import {
   CKB_MAINNET_CHAIN_HASH,
   CKB_TESTNET_CHAIN_HASH,
-} from "../shared/types.js";
+} from "../shared/types";
 
 /**
  * Verified against nervosnetwork/fiber v0.10.1 / v0.11.0-rc3 JSON-RPC 2.0 API

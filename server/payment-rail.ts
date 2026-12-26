@@ -5,8 +5,8 @@ import {
   type NodeSummaryDTO,
   type PaymentMode,
   type RailStatusDTO,
-} from "../shared/types.js";
-import { getSetting, setSetting, withImmediateTransaction } from "./db.js";
+} from "../shared/types";
+import { getSetting, setSetting, withImmediateTransaction } from "./db";
 import {
   assertTestnetInvoice,
   assertTestnetNode,
@@ -18,7 +18,7 @@ import {
   MainnetForbiddenError,
   parseHexBigInt,
   WrongNetworkError,
-} from "./fiber-rpc.js";
+} from "./fiber-rpc";
 
 export const SIM_ASSET_LABEL = "Testnet CKB (SIMULATED — not real EUR)";
 export const TESTNET_ASSET_LABEL = "Testnet CKB (Fibt — not real EUR)";

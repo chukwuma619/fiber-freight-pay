@@ -16,14 +16,14 @@ import {
   type RegisterInvoiceInput,
   type ShipmentDTO,
   type ShipmentStatus,
-} from "../shared/types.js";
+} from "../shared/types";
 import {
   appendAuditEvent,
   getSetting,
   setSetting,
   withImmediateTransaction,
-} from "./db.js";
-import { type PaymentRail } from "./payment-rail.js";
+} from "./db";
+import { type PaymentRail } from "./payment-rail";
 
 export interface MatchEvaluation {
   matched: boolean;

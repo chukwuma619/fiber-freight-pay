@@ -5,27 +5,22 @@
   "type": "module",
   "description": "Local v1 prototype demonstrating automated freight invoice-to-payout settlement on Nervos CKB Fiber Network (testnet + simulated mode).",
   "scripts": {
-    "dev": "concurrently \"tsx watch server/index.ts\" \"vite\"",
-    "build": "vite build && tsc -p tsconfig.server.json",
-    "start": "node dist-server/server/index.js",
+    "dev": "next dev -H 127.0.0.1",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit"
+    "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
-    "express": "^5.1.0",
+    "next": "^16.5.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "@types/express": "^5.0.2",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
-    "@vitejs/plugin-react": "^4.5.0",
-    "concurrently": "^9.1.2",
-    "tsx": "^4.19.4",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5",
     "vitest": "^3.1.4"
   }
 }

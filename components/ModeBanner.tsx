@@ -1,5 +1,7 @@
+"use client";
+
 import React from "react";
-import type { AppConfigDTO, PaymentMode } from "../../../shared/types";
+import type { AppConfigDTO, PaymentMode } from "../shared/types";
 
 interface ModeBannerProps {
   config: AppConfigDTO;

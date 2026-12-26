@@ -1,9 +1,11 @@
-import React, { useState } from "react";
+"use client";
+
+import React, { useEffect, useState } from "react";
 import {
   computeTestCkbShannonsFromCents,
   formatShannonsAsCkb,
   type CreateShipmentInput,
-} from "../../../shared/types";
+} from "../shared/types";
 
 interface NewShipmentFormProps {
   rate: string;
@@ -21,7 +23,7 @@ export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
   busy,
   onCreate,
 }) => {
-  const [reference, setReference] = useState(makeOrderRef);
+  const [reference, setReference] = useState("TO-2026-RO-RS-1001");
   const [forwarderName, setForwarderName] = useState("");
   const [carrierName, setCarrierName] = useState("");
   const [carrierCountry, setCarrierCountry] = useState("Serbia (Non-EU)");
@@ -30,6 +32,10 @@ export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
   const [amountEur, setAmountEur] = useState("1850.00");
   const [currency, setCurrency] = useState("EUR");
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setReference(makeOrderRef());
+  }, []);
 
   const loadExample = () => {
     setReference(makeOrderRef());

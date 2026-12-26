@@ -4,17 +4,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CKB_MAINNET_CHAIN_HASH,
   CKB_TESTNET_CHAIN_HASH,
-} from "../shared/types.js";
-import { openDatabase } from "../server/db.js";
+} from "../shared/types";
+import { openDatabase } from "../server/db";
 import {
   FiberRpcClient,
   toHexU128,
-} from "../server/fiber-rpc.js";
+} from "../server/fiber-rpc";
 import {
   FiberTestnetPaymentRail,
   SimulatedPaymentRail,
-} from "../server/payment-rail.js";
-import { FreightPaymentService } from "../server/service.js";
+} from "../server/payment-rail";
+import { FreightPaymentService } from "../server/service";
 
 interface CapturedCall {
   method: string;

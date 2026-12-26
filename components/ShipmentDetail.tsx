@@ -1,3 +1,5 @@
+"use client";
+
 import React, { useEffect, useState } from "react";
 import {
   formatCents,
@@ -6,7 +8,7 @@ import {
   type RecordPodInput,
   type RegisterInvoiceInput,
   type ShipmentDTO,
-} from "../../../shared/types";
+} from "../shared/types";
 
 interface ShipmentDetailProps {
   shipment: ShipmentDTO;
@@ -48,7 +50,7 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
 }) => {
   const [cmrNumber, setCmrNumber] = useState(shipment.deliveryProof?.cmrNumber ?? "");
   const [deliveredAt, setDeliveredAt] = useState(
-    shipment.deliveryProof?.deliveredAt ?? new Date().toISOString().slice(0, 16),
+    shipment.deliveryProof?.deliveredAt?.slice(0, 16) ?? "",
   );
   const [signedBy, setSignedBy] = useState(shipment.deliveryProof?.signedBy ?? "");
   const [docHash, setDocHash] = useState(shipment.deliveryProof?.documentHash ?? "");

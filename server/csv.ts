@@ -1,4 +1,4 @@
-import { type ShipmentDTO } from "../shared/types.js";
+import { type ShipmentDTO } from "../shared/types";
 
 export const ACCOUNTANT_CSV_HEADERS = [
   "shipment_id",
