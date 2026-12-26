@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  evaluateInvoiceMatch,
   formatCents,
   type PaymentAttemptResult,
   type PaymentMode,
@@ -10,6 +11,7 @@ import {
   type RegisterInvoiceInput,
   type ShipmentDTO,
 } from "@fiber-freight/shared";
+import { INPUT_CLASS, STATUS_BADGE_CLASSES } from "../lib/ui";
 
 interface ShipmentDetailProps {
   shipment: ShipmentDTO;
@@ -35,15 +37,6 @@ const STATUS_LABELS: Record<ShipmentDTO["status"], string> = {
   PAID: "Paid",
 };
 
-const STATUS_BADGE_CLASSES: Record<ShipmentDTO["status"], string> = {
-  REGISTERED: "bg-[#f8fafc] border-[#c1ccd6] text-[#16222c]",
-  DELIVERED: "bg-[#e7f4f3] border-[#9ad1cf] text-[#085453]",
-  DISPUTED: "bg-[#fdeeee] border-[#e9b1b3] text-[#a3262a]",
-  PAYMENT_UNCERTAIN: "bg-[#fff5e3] border-[#efc982] text-[#9a5800]",
-  PAYMENT_FAILED: "bg-[#fdeeee] border-[#e9b1b3] text-[#a3262a]",
-  PAID: "bg-[#e8f5ee] border-[#a7d7be] text-[#146c43]",
-};
-
 const PAYMENT_STATUS_TEXT_CLASSES: Record<PaymentStatus, string> = {
   RESERVED: "text-[#566775]",
   IN_FLIGHT: "text-[#085453]",
@@ -51,9 +44,6 @@ const PAYMENT_STATUS_TEXT_CLASSES: Record<PaymentStatus, string> = {
   SUCCEEDED: "text-[#146c43]",
   FAILED: "text-[#a3262a]",
 };
-
-const INPUT_CLASS =
-  "rounded-[6px] border border-[#c1ccd6] bg-white px-2.5 py-2 text-[13px] text-[#16222c] focus:border-[#0b6e6d] focus:outline-none focus:ring-2 focus:ring-[#0b6e6d]/20 disabled:bg-[#f8fafc] disabled:text-[#566775]";
 
 const CARD_CLASS =
   "rounded-[10px] border border-[#d9e1e8] bg-white p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]";
@@ -159,21 +149,14 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
   const isUncertain = shipment.status === "PAYMENT_UNCERTAIN";
   const isDisputed = shipment.status === "DISPUTED";
 
-  // 4-point visual match status for registered invoice
-  const carrierOk =
-    shipment.invoice &&
-    shipment.invoice.carrierName.trim().toLowerCase().replace(/\s+/g, " ") ===
-      shipment.carrierName.trim().toLowerCase().replace(/\s+/g, " ");
-  const refOk =
-    shipment.invoice &&
-    shipment.invoice.orderReference.trim() === shipment.reference.trim();
-  const amountOk =
-    shipment.invoice &&
-    shipment.invoice.amountCents === shipment.agreedAmountCents;
-  const currencyOk =
-    shipment.invoice &&
-    shipment.invoice.currency.trim().toUpperCase() ===
-      shipment.currency.trim().toUpperCase();
+  // 4-point visual match status derived from shared evaluateInvoiceMatch
+  const matchEval = shipment.invoice
+    ? evaluateInvoiceMatch(shipment, shipment.invoice)
+    : null;
+  const carrierOk = matchEval?.checks.carrier ?? false;
+  const refOk = matchEval?.checks.reference ?? false;
+  const amountOk = matchEval?.checks.amount ?? false;
+  const currencyOk = matchEval?.checks.currency ?? false;
 
   const handlePodSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

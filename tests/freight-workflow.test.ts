@@ -398,4 +398,36 @@ describe("FreightPaymentService workflow", () => {
     expect(lines[1]).toContain("not real EUR");
     expect(escapeCsvCell("=1+1")).toBe("'=1+1");
   });
+
+  it("blocks approveInvoice and raiseDispute while a payment is UNCERTAIN or SUCCEEDED", async () => {
+    // 1. UNCERTAIN payment locks both approveInvoice and raiseDispute
+    env.service.setSimulatedTimeout(true, "Success");
+    const uncertainOrder = env.service.createShipment({
+      ...SAMPLE_ORDER,
+      reference: "TO-2026-LOCK-UNCERTAIN",
+    });
+    await env.service.recordDeliveryProof(uncertainOrder.id, SAMPLE_POD);
+    env.service.registerInvoice(uncertainOrder.id, {
+      ...SAMPLE_INVOICE,
+      orderReference: "TO-2026-LOCK-UNCERTAIN",
+    });
+    const uncertainRes = await env.service.approveInvoice(uncertainOrder.id);
+    expect(uncertainRes.shipment.status).toBe("PAYMENT_UNCERTAIN");
+
+    await expect(env.service.approveInvoice(uncertainOrder.id)).rejects.toThrow(
+      /Cannot modify shipment details while payment .* has status UNCERTAIN/,
+    );
+    expect(() =>
+      env.service.raiseDispute(uncertainOrder.id, "Too late while uncertain"),
+    ).toThrow(
+      /Cannot modify shipment details while payment .* has status UNCERTAIN/,
+    );
+
+    // 2. Reconcile to PAID -> approveInvoice remains locked too
+    const rec = await env.service.reconcilePayment(uncertainOrder.id);
+    expect(rec.shipment?.status).toBe("PAID");
+    await expect(env.service.approveInvoice(uncertainOrder.id)).rejects.toThrow(
+      /Cannot modify shipment details while payment .* has status SUCCEEDED/,
+    );
+  });
 });

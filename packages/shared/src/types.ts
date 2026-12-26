@@ -246,3 +246,76 @@ export function computeTestCkbShannonsFromCents(
   // (amountCents * rateNum * 100_000_000) / (100 * scale)
   return (BigInt(Math.round(amountCents)) * rateNum * 1_000_000n) / scale;
 }
+
+export interface InvoiceMatchEvaluation {
+  matched: boolean;
+  checks: {
+    carrier: boolean;
+    reference: boolean;
+    amount: boolean;
+    currency: boolean;
+  };
+  reasons: string[];
+}
+
+export function evaluateInvoiceMatch(
+  shipment: {
+    carrierName: string;
+    reference: string;
+    agreedAmountCents: number;
+    currency: string;
+  },
+  invoice: {
+    carrierName: string;
+    orderReference: string;
+    amountCents: number;
+    currency: string;
+  },
+): InvoiceMatchEvaluation {
+  const reasons: string[] = [];
+
+  const normCarrierA = shipment.carrierName
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  const normCarrierB = invoice.carrierName
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  const carrier = normCarrierA === normCarrierB;
+  if (!carrier) {
+    reasons.push(
+      `Carrier mismatch: order has "${shipment.carrierName}", invoice has "${invoice.carrierName}".`,
+    );
+  }
+
+  const reference = shipment.reference.trim() === invoice.orderReference.trim();
+  if (!reference) {
+    reasons.push(
+      `Order reference mismatch: order is "${shipment.reference}", invoice references "${invoice.orderReference}".`,
+    );
+  }
+
+  const amount =
+    Math.round(shipment.agreedAmountCents) === Math.round(invoice.amountCents);
+  if (!amount) {
+    reasons.push(
+      `Amount mismatch: order is ${(shipment.agreedAmountCents / 100).toFixed(2)}, invoice is ${(invoice.amountCents / 100).toFixed(2)}.`,
+    );
+  }
+
+  const currency =
+    shipment.currency.trim().toUpperCase() ===
+    invoice.currency.trim().toUpperCase();
+  if (!currency) {
+    reasons.push(
+      `Currency mismatch: order is ${shipment.currency.toUpperCase()}, invoice is ${invoice.currency.trim().toUpperCase()}.`,
+    );
+  }
+
+  return {
+    matched: reasons.length === 0,
+    checks: { carrier, reference, amount, currency },
+    reasons,
+  };
+}

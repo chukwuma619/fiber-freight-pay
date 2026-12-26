@@ -213,4 +213,99 @@ describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () =>
     const csvText = await csvRes.text();
     expect(csvText).toContain("TO-2026-PROXY-1");
   });
+
+  it("does not spam PAYMENT_RECONCILE_STILL_UNCERTAIN audit rows during worker ticks", async () => {
+    const customInst = createWorkerApp({
+      dbPath: ":memory:",
+      customRails: {
+        SIMULATED: {
+          mode: "SIMULATED",
+          assetLabel: "SIM",
+          async getStatus() {
+            return {
+              mode: "SIMULATED",
+              healthy: true,
+              assetLabel: "SIM",
+              simulatedBalanceShannons: "10000000000",
+              simulatedBalanceCkb: "100",
+              simulatedTimeoutNext: false,
+              simulatedTimeoutOutcome: "Success",
+              error: null,
+            };
+          },
+          async prepareInvoice() {
+            return {
+              ok: true,
+              invoiceAddress: "fibt_sim_still_uncertain",
+              paymentHash: "0xstilluncertain",
+            };
+          },
+          async checkLiquidity() {
+            return { ok: true, availableShannons: 10_000_000_000n };
+          },
+          async executePayment() {
+            return {
+              outcome: "UNCERTAIN",
+              paymentHash: "0xstilluncertain",
+              reason: "Still inflight",
+            };
+          },
+          async reconcilePayment() {
+            return {
+              outcome: "UNCERTAIN",
+              paymentHash: "0xstilluncertain",
+              reason: "Still inflight",
+            };
+          },
+        },
+      },
+    });
+
+    try {
+      const s = customInst.service.createShipment({
+        reference: "TO-2026-NO-SPAM",
+        forwarderName: "Danube SRL",
+        carrierName: "Balkan DOO",
+        carrierCountry: "Serbia",
+        origin: "Bucharest, RO",
+        destination: "Belgrade, RS",
+        agreedAmountCents: 100000,
+        currency: "EUR",
+      });
+      await customInst.service.recordDeliveryProof(s.id, {
+        cmrNumber: "CMR-NS-1",
+        deliveredAt: "2026-12-26T11:00:00.000Z",
+        signedBy: "Receiver",
+      });
+      customInst.service.registerInvoice(s.id, {
+        invoiceNumber: "INV-NS-1",
+        carrierName: "Balkan DOO",
+        orderReference: "TO-2026-NO-SPAM",
+        amountCents: 100000,
+        currency: "EUR",
+      });
+      await customInst.service.approveInvoice(s.id);
+
+      await customInst.worker.runTick();
+      await customInst.worker.runTick();
+      await customInst.worker.runTick();
+
+      const after = customInst.service.getShipment(s.id)!;
+      const spamRows = after.auditEvents.filter(
+        (e) => e.eventType === "PAYMENT_RECONCILE_STILL_UNCERTAIN",
+      );
+      expect(spamRows).toHaveLength(0);
+      expect(customInst.worker.getStatus().tickCount).toBe(3);
+
+      // Manual reconcile still logs the event
+      await customInst.service.reconcilePayment(s.id, undefined, "operations");
+      const afterManual = customInst.service.getShipment(s.id)!;
+      const manualRows = afterManual.auditEvents.filter(
+        (e) => e.eventType === "PAYMENT_RECONCILE_STILL_UNCERTAIN",
+      );
+      expect(manualRows).toHaveLength(1);
+    } finally {
+      customInst.close();
+    }
+  });
 });

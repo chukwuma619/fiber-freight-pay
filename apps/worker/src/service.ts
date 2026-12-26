@@ -3,12 +3,14 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import {
   computeTestCkbShannonsFromCents,
   DEFAULT_EUR_TO_TEST_CKB_RATE,
+  evaluateInvoiceMatch,
   formatShannonsAsCkb,
   type AppConfigDTO,
   type AuditEventDTO,
   type CarrierInvoiceDTO,
   type CreateShipmentInput,
   type DeliveryProofDTO,
+  type InvoiceMatchEvaluation,
   type PaymentAttemptResult,
   type PaymentDTO,
   type PaymentMode,
@@ -34,58 +36,7 @@ import {
   type PaymentRow,
 } from "./schema.js";
 
-export interface MatchEvaluation {
-  matched: boolean;
-  reasons: string[];
-}
-
-export function evaluateInvoiceMatch(
-  shipment: {
-    carrierName: string;
-    reference: string;
-    agreedAmountCents: number;
-    currency: string;
-  },
-  invoice: {
-    carrierName: string;
-    orderReference: string;
-    amountCents: number;
-    currency: string;
-  },
-): MatchEvaluation {
-  const reasons: string[] = [];
-
-  const normCarrierA = shipment.carrierName.trim().toLowerCase().replace(/\s+/g, " ");
-  const normCarrierB = invoice.carrierName.trim().toLowerCase().replace(/\s+/g, " ");
-  if (normCarrierA !== normCarrierB) {
-    reasons.push(
-      `Carrier mismatch: order has "${shipment.carrierName}", invoice has "${invoice.carrierName}".`,
-    );
-  }
-
-  if (shipment.reference.trim() !== invoice.orderReference.trim()) {
-    reasons.push(
-      `Order reference mismatch: order is "${shipment.reference}", invoice references "${invoice.orderReference}".`,
-    );
-  }
-
-  if (Math.round(shipment.agreedAmountCents) !== Math.round(invoice.amountCents)) {
-    reasons.push(
-      `Amount mismatch: order is ${(shipment.agreedAmountCents / 100).toFixed(2)}, invoice is ${(invoice.amountCents / 100).toFixed(2)}.`,
-    );
-  }
-
-  if (shipment.currency.trim().toUpperCase() !== invoice.currency.trim().toUpperCase()) {
-    reasons.push(
-      `Currency mismatch: order is ${shipment.currency.toUpperCase()}, invoice is ${invoice.currency.trim().toUpperCase()}.`,
-    );
-  }
-
-  return {
-    matched: reasons.length === 0,
-    reasons,
-  };
-}
+export { evaluateInvoiceMatch, type InvoiceMatchEvaluation };
 
 export interface FreightServiceConfig {
   forwarderRpcUrl: string;
@@ -610,6 +561,7 @@ export class FreightPaymentService {
         .where(eq(shipments.id, shipmentId))
         .get();
       if (!shipment) throw new Error(`Shipment ${shipmentId} not found.`);
+      this.assertNotLockedByPayment(tx, shipmentId);
 
       const invoice = tx
         .select({
@@ -685,6 +637,7 @@ export class FreightPaymentService {
       if (shipment.status === "PAID") {
         throw new Error("Cannot raise a dispute after payment has already settled.");
       }
+      this.assertNotLockedByPayment(tx, shipmentId);
       const now = new Date().toISOString();
       tx.update(shipments)
         .set({
@@ -1217,14 +1170,16 @@ export class FreightPaymentService {
       };
     }
 
-    appendAuditEvent(
-      this.db,
-      shipmentId,
-      "PAYMENT_RECONCILE_STILL_UNCERTAIN",
-      actor,
-      outcome.reason,
-      { paymentId: dto.id, paymentHash: dto.fiberPaymentHash },
-    );
+    if (actor !== "worker-reconciler") {
+      appendAuditEvent(
+        this.db,
+        shipmentId,
+        "PAYMENT_RECONCILE_STILL_UNCERTAIN",
+        actor,
+        outcome.reason,
+        { paymentId: dto.id, paymentHash: dto.fiberPaymentHash },
+      );
+    }
     const updated = this.getShipment(shipmentId)!;
     return {
       ok: false,

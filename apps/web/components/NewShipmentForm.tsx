@@ -6,15 +6,13 @@ import {
   formatShannonsAsCkb,
   type CreateShipmentInput,
 } from "@fiber-freight/shared";
+import { INPUT_CLASS } from "../lib/ui";
 
 interface NewShipmentFormProps {
   rate: string;
   busy: boolean;
   onCreate: (input: CreateShipmentInput) => Promise<void>;
 }
-
-const INPUT_CLASS =
-  "rounded-[6px] border border-[#c1ccd6] bg-white px-2.5 py-2 text-[13px] text-[#16222c] focus:border-[#0b6e6d] focus:outline-none focus:ring-2 focus:ring-[#0b6e6d]/20 disabled:bg-[#f8fafc] disabled:text-[#566775]";
 
 function makeOrderRef(): string {
   const num = String(Math.floor(1000 + Math.random() * 9000));

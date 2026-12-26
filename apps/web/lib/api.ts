@@ -158,7 +158,14 @@ export async function triggerPayment(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ actor: "operations" }),
   });
-  return (await res.json()) as PaymentAttemptResult;
+  const data = (await res.json()) as Partial<PaymentAttemptResult> & {
+    error?: string;
+    message?: string;
+  };
+  if (!("code" in data) || !data.code) {
+    throw new Error(data.error || data.message || `HTTP ${res.status}`);
+  }
+  return data as PaymentAttemptResult;
 }
 
 export async function reconcilePayment(

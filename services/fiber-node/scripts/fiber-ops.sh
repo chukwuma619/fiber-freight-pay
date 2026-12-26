@@ -28,15 +28,6 @@ run_cli() {
   fi
 }
 
-rpc_call() {
-  local payload="$1"
-  local url="${RPC_URL:-http://127.0.0.1:8227}"
-  curl -fsS --noproxy 127.0.0.1,localhost -X POST \
-    -H "Content-Type: application/json" \
-    -d "${payload}" \
-    "${url}"
-}
-
 usage() {
   cat <<'EOF'
 Usage: fiber-ops.sh [--service <name> | --url <rpc_url>] <command> [args...]
@@ -107,30 +98,21 @@ case "${cmd}" in
       echo "ERROR: python3 is required to extract default_funding_lock_script from node_info." >&2
       exit 1
     fi
-    node_info_json="$(rpc_call '{"id":1,"jsonrpc":"2.0","method":"node_info","params":[]}')"
-    close_payload="$(python3 - "${node_info_json}" "${channel_id}" "${force}" <<'PY'
+    node_info_json="$(run_cli info)"
+    close_script_json="$(python3 - "${node_info_json}" <<'PY'
 import json, sys
 info = json.loads(sys.argv[1])
-channel_id = sys.argv[2]
-force = sys.argv[3] == "true"
-script = info.get("result", {}).get("default_funding_lock_script")
+script = info.get("default_funding_lock_script") or info.get("result", {}).get("default_funding_lock_script")
 if not script:
     raise SystemExit("ERROR: node_info did not return default_funding_lock_script.")
-print(json.dumps({
-    "id": 2,
-    "jsonrpc": "2.0",
-    "method": "shutdown_channel",
-    "params": [{
-        "channel_id": channel_id,
-        "close_script": script,
-        "fee_rate": "0x3e8",
-        "force": force,
-    }],
-}))
+print(json.dumps(script))
 PY
 )"
-    rpc_call "${close_payload}"
-    echo ""
+    run_cli channel shutdown_channel \
+      --channel-id "${channel_id}" \
+      --close-script "${close_script_json}" \
+      --fee-rate 1000 \
+      --force "${force}"
     ;;
   help|-h|--help)
     usage

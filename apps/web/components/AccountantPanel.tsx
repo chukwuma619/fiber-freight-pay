@@ -2,20 +2,12 @@
 
 import React from "react";
 import { formatCents, type ShipmentDTO } from "@fiber-freight/shared";
+import { STATUS_BADGE_CLASSES } from "../lib/ui";
 
 interface AccountantPanelProps {
   shipments: ShipmentDTO[];
   onSelect: (id: string) => void;
 }
-
-const STATUS_BADGE_CLASSES: Record<ShipmentDTO["status"], string> = {
-  REGISTERED: "bg-[#f8fafc] border-[#c1ccd6] text-[#16222c]",
-  DELIVERED: "bg-[#e7f4f3] border-[#9ad1cf] text-[#085453]",
-  DISPUTED: "bg-[#fdeeee] border-[#e9b1b3] text-[#a3262a]",
-  PAYMENT_UNCERTAIN: "bg-[#fff5e3] border-[#efc982] text-[#9a5800]",
-  PAYMENT_FAILED: "bg-[#fdeeee] border-[#e9b1b3] text-[#a3262a]",
-  PAID: "bg-[#e8f5ee] border-[#a7d7be] text-[#146c43]",
-};
 
 export const AccountantPanel: React.FC<AccountantPanelProps> = ({
   shipments,

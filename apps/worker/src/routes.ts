@@ -37,8 +37,6 @@ export function createApiRouter(
 ): Hono {
   const api = new Hono();
 
-  api.onError((err, c) => formatErrorResponse(err, c));
-
   const getConfigWithWorker = async () => {
     const cfg = await service.getAppConfig();
     if (worker) {
