@@ -1,46 +1,53 @@
+import type http from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { GET as getAccountantCsv } from "../app/api/accountant/export.csv/route";
-import { GET as getConfig } from "../app/api/config/route";
-import { POST as postApprove } from "../app/api/shipments/[id]/approve/route";
-import { POST as postInvoice } from "../app/api/shipments/[id]/invoice/route";
-import { POST as postPay } from "../app/api/shipments/[id]/pay/route";
-import { POST as postPod } from "../app/api/shipments/[id]/pod/route";
-import { POST as postShipment } from "../app/api/shipments/route";
 import {
-  createRuntime,
-  setRuntimeForTesting,
-  type AppRuntime,
-} from "../server/runtime";
+  GET as proxyGet,
+  POST as proxyPost,
+} from "../apps/web/app/api/[...path]/route";
+import {
+  createWorkerApp,
+  type WorkerAppInstance,
+} from "../apps/worker/src/app";
 
-function makeJsonRequest(url: string, body: unknown): Request {
-  return new Request(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
+describe("Worker backend, relay loop, and Next.js proxy", () => {
+  let inst: WorkerAppInstance;
+  let server: http.Server;
+  let baseUrl: string;
+  const origWorkerUrl = process.env.WORKER_URL;
 
-describe("Next.js API route handlers end-to-end", () => {
-  let runtime: AppRuntime;
-
-  beforeEach(() => {
-    runtime = createRuntime({ dbPath: ":memory:" });
-    setRuntimeForTesting(runtime);
-  });
-
-  afterEach(() => {
-    setRuntimeForTesting(null);
-    runtime.close();
+  beforeEach(async () => {
+    inst = createWorkerApp({ dbPath: ":memory:" });
+    await new Promise<void>((resolve) => {
+      server = inst.app.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as { port: number };
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+    process.env.WORKER_URL = baseUrl;
   });
 
-  it("runs complete Bucharest -> Belgrade shipment flow and exports accountant CSV", async () => {
-    const cfgRes = await getConfig();
+  afterEach(async () => {
+    process.env.WORKER_URL = origWorkerUrl;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    inst.close();
+  });
+
+  it("runs complete Bucharest -> Belgrade shipment flow on worker and exports CSV", async () => {
+    const cfgRes = await fetch(`${baseUrl}/api/config`);
     expect(cfgRes.status).toBe(200);
-    const cfg = (await cfgRes.json()) as { paymentMode: string };
+    const cfg = (await cfgRes.json()) as {
+      paymentMode: string;
+      worker?: { running: boolean; tickCount: number };
+    };
     expect(cfg.paymentMode).toBe("SIMULATED");
+    expect(cfg.worker).toBeDefined();
 
-    const createRes = await postShipment(
-      makeJsonRequest("http://127.0.0.1/api/shipments", {
+    const workerStatusRes = await fetch(`${baseUrl}/api/worker/status`);
+    expect(workerStatusRes.status).toBe(200);
+
+    const createRes = await fetch(`${baseUrl}/api/shipments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
         reference: "TO-2026-API-1",
         forwarderName: "Danube Freight Forwarding SRL",
         carrierName: "Balkan Road Express DOO",
@@ -50,38 +57,46 @@ describe("Next.js API route handlers end-to-end", () => {
         agreedAmountCents: 185000,
         currency: "EUR",
       }),
-    );
+    });
     expect(createRes.status).toBe(201);
-    const { shipment } = (await createRes.json()) as { shipment: { id: string } };
-    const context = { params: Promise.resolve({ id: shipment.id }) };
+    const { shipment } = (await createRes.json()) as {
+      shipment: { id: string };
+    };
 
-    const podRes = await postPod(
-      makeJsonRequest(`http://127.0.0.1/api/shipments/${shipment.id}/pod`, {
+    const podRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/pod`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
         cmrNumber: "CMR-API-1",
         deliveredAt: "2026-12-26T11:00:00.000Z",
         signedBy: "Marko Petrovic",
       }),
-      context,
-    );
+    });
     expect(podRes.status).toBe(200);
 
-    const invRes = await postInvoice(
-      makeJsonRequest(`http://127.0.0.1/api/shipments/${shipment.id}/invoice`, {
-        invoiceNumber: "INV-API-1",
-        carrierName: "Balkan Road Express DOO",
-        orderReference: "TO-2026-API-1",
-        amountCents: 185000,
-        currency: "EUR",
-      }),
-      context,
+    const invRes = await fetch(
+      `${baseUrl}/api/shipments/${shipment.id}/invoice`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          invoiceNumber: "INV-API-1",
+          carrierName: "Balkan Road Express DOO",
+          orderReference: "TO-2026-API-1",
+          amountCents: 185000,
+          currency: "EUR",
+        }),
+      },
     );
     expect(invRes.status).toBe(200);
 
-    const approveRes = await postApprove(
-      makeJsonRequest(`http://127.0.0.1/api/shipments/${shipment.id}/approve`, {
-        actor: "gerard-director",
-      }),
-      context,
+    const approveRes = await fetch(
+      `${baseUrl}/api/shipments/${shipment.id}/approve`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actor: "gerard-director" }),
+      },
     );
     expect(approveRes.status).toBe(200);
     const approved = (await approveRes.json()) as {
@@ -92,17 +107,14 @@ describe("Next.js API route handlers end-to-end", () => {
     expect(approved.paymentAttempt.code).toBe("PAID");
     expect(approved.shipment.status).toBe("PAID");
 
-    // Duplicate payment attempt with empty POST body returns 409
-    const dupRes = await postPay(
-      new Request(`http://127.0.0.1/api/shipments/${shipment.id}/pay`, {
-        method: "POST",
-      }),
-      context,
-    );
+    // Duplicate payment attempt returns 409
+    const dupRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/pay`, {
+      method: "POST",
+    });
     expect(dupRes.status).toBe(409);
 
     // Accountant CSV endpoint
-    const csvRes = await getAccountantCsv();
+    const csvRes = await fetch(`${baseUrl}/api/accountant/export.csv`);
     expect(csvRes.status).toBe(200);
     expect(csvRes.headers.get("content-type")).toContain("text/csv");
     const csvText = await csvRes.text();
@@ -110,5 +122,87 @@ describe("Next.js API route handlers end-to-end", () => {
     expect(csvText).toContain("INV-API-1");
     expect(csvText).toContain("CMR-API-1");
     expect(csvText).toContain("SUCCEEDED");
+  });
+
+  it("auto-reconciles UNCERTAIN payments during FiberRelayWorker.runTick()", async () => {
+    inst.service.setSimulatedTimeout(true, "Success");
+
+    const shipment = inst.service.createShipment({
+      reference: "TO-2026-RELAY-1",
+      forwarderName: "Danube Freight Forwarding SRL",
+      carrierName: "Balkan Road Express DOO",
+      carrierCountry: "Serbia (Non-EU)",
+      origin: "Bucharest, RO",
+      destination: "Belgrade, RS",
+      agreedAmountCents: 185000,
+      currency: "EUR",
+    });
+    await inst.service.recordDeliveryProof(shipment.id, {
+      cmrNumber: "CMR-RELAY-1",
+      deliveredAt: "2026-12-26T11:00:00.000Z",
+      signedBy: "Marko Petrovic",
+    });
+    inst.service.registerInvoice(shipment.id, {
+      invoiceNumber: "INV-RELAY-1",
+      carrierName: "Balkan Road Express DOO",
+      orderReference: "TO-2026-RELAY-1",
+      amountCents: 185000,
+      currency: "EUR",
+    });
+
+    const approved = await inst.service.approveInvoice(
+      shipment.id,
+      "finance-director",
+    );
+    expect(approved.shipment.status).toBe("PAYMENT_UNCERTAIN");
+
+    await inst.worker.runTick();
+
+    const updated = inst.service.getShipment(shipment.id);
+    expect(updated?.status).toBe("PAID");
+    expect(inst.worker.getStatus().autoReconciledCount).toBe(1);
+    expect(inst.worker.getStatus().tickCount).toBe(1);
+    expect(inst.worker.getStatus().lastFiberHealthy).toBe(true);
+  });
+
+  it("relays config, shipment creation, and CSV downloads through Next.js /api/[...path] proxy", async () => {
+    const cfgRes = await proxyGet(
+      new Request("http://127.0.0.1:3000/api/config"),
+      { params: Promise.resolve({ path: ["config"] }) },
+    );
+    expect(cfgRes.status).toBe(200);
+    const cfg = (await cfgRes.json()) as { paymentMode: string };
+    expect(cfg.paymentMode).toBe("SIMULATED");
+
+    const createRes = await proxyPost(
+      new Request("http://127.0.0.1:3000/api/shipments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference: "TO-2026-PROXY-1",
+          forwarderName: "Danube Freight Forwarding SRL",
+          carrierName: "Balkan Road Express DOO",
+          carrierCountry: "Serbia (Non-EU)",
+          origin: "Bucharest, RO",
+          destination: "Belgrade, RS",
+          agreedAmountCents: 185000,
+          currency: "EUR",
+        }),
+      }),
+      { params: Promise.resolve({ path: ["shipments"] }) },
+    );
+    expect(createRes.status).toBe(201);
+
+    const csvRes = await proxyGet(
+      new Request("http://127.0.0.1:3000/api/accountant/export.csv"),
+      { params: Promise.resolve({ path: ["accountant", "export.csv"] }) },
+    );
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.headers.get("content-type")).toContain("text/csv");
+    expect(csvRes.headers.get("content-disposition")).toContain(
+      "fiber-freight-accountant-export.csv",
+    );
+    const csvText = await csvRes.text();
+    expect(csvText).toContain("TO-2026-PROXY-1");
   });
 });

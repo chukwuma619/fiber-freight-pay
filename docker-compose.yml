@@ -1,0 +1,126 @@
+services:
+  fiber-node:
+    build:
+      context: ./services/fiber-node
+      args:
+        FIBER_IMAGE: ${FIBER_IMAGE:-nervos/fiber:0.10.1}
+    restart: unless-stopped
+    environment:
+      FIBER_SECRET_KEY_PASSWORD: ${FIBER_SECRET_KEY_PASSWORD:?Set FIBER_SECRET_KEY_PASSWORD in .env}
+      FIBER_NODE_NAME: ${FIBER_NODE_NAME:-fiber-freight-forwarder}
+      FIBER_CKB_RPC_URL: ${FIBER_CKB_RPC_URL:-https://testnet.ckbapp.dev/}
+      FIBER_RPC_BIND: 0.0.0.0:8227
+      FIBER_P2P_PORT: 8228
+      FIBER_ANNOUNCED_ADDR: ${FIBER_ANNOUNCED_ADDR:-}
+      FIBER_CKB_PRIVATE_KEY: ${FIBER_CKB_PRIVATE_KEY:-}
+      RUST_LOG: ${RUST_LOG:-info}
+      NO_PROXY: 127.0.0.1,localhost
+    ports:
+      # P2P port (may be opened on VPS firewall if peers connect inbound)
+      - "8228:8228"
+      # RPC port bound to localhost ONLY — containers reach it via http://fiber-node:8227
+      - "127.0.0.1:8227:8227"
+    volumes:
+      - fiber_data:/fiber
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "NO_PROXY=127.0.0.1,localhost fnn-cli --url http://127.0.0.1:8227 info >/dev/null 2>&1",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - freight_net
+
+  carrier-fiber:
+    profiles: ["carrier-demo"]
+    build:
+      context: ./services/fiber-node
+      args:
+        FIBER_IMAGE: ${FIBER_IMAGE:-nervos/fiber:0.10.1}
+    restart: unless-stopped
+    environment:
+      FIBER_SECRET_KEY_PASSWORD: ${CARRIER_FIBER_SECRET_KEY_PASSWORD:-${FIBER_SECRET_KEY_PASSWORD}}
+      FIBER_NODE_NAME: ${CARRIER_FIBER_NODE_NAME:-fiber-freight-carrier-demo}
+      FIBER_CKB_RPC_URL: ${FIBER_CKB_RPC_URL:-https://testnet.ckbapp.dev/}
+      FIBER_RPC_BIND: 0.0.0.0:8227
+      FIBER_P2P_PORT: 8228
+      RUST_LOG: ${RUST_LOG:-info}
+      NO_PROXY: 127.0.0.1,localhost
+    ports:
+      - "8238:8228"
+      - "127.0.0.1:8237:8227"
+    volumes:
+      - carrier_fiber_data:/fiber
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "NO_PROXY=127.0.0.1,localhost fnn-cli --url http://127.0.0.1:8227 info >/dev/null 2>&1",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - freight_net
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      fiber-node:
+        condition: service_started
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4000
+      DB_PATH: /app/data/freight-pay.sqlite
+      PAYMENT_MODE: ${PAYMENT_MODE:-SIMULATED}
+      EUR_TO_TEST_CKB_RATE: ${EUR_TO_TEST_CKB_RATE:-0.01}
+      FIBER_FORWARDER_RPC_URL: http://fiber-node:8227
+      FIBER_CARRIER_RPC_URL: ${FIBER_CARRIER_RPC_URL:-}
+      WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-10000}
+    ports:
+      # Bound to localhost ONLY — web container reaches it via http://worker:4000
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - worker_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - freight_net
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      worker:
+        condition: service_healthy
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+      WORKER_URL: http://worker:4000
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    networks:
+      - freight_net
+
+volumes:
+  fiber_data:
+  carrier_fiber_data:
+  worker_data:
+
+networks:
+  freight_net:
+    driver: bridge

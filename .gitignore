@@ -1,9 +1,9 @@
 node_modules/
-.next/
-out/
-next-env.d.ts
-dist/
-dist-server/
+**/.next/
+**/dist/
+**/out/
+**/next-env.d.ts
+**/tsconfig.tsbuildinfo
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

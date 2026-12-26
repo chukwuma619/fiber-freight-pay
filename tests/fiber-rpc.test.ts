@@ -4,17 +4,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CKB_MAINNET_CHAIN_HASH,
   CKB_TESTNET_CHAIN_HASH,
-} from "../shared/types";
-import { openDatabase } from "../server/db";
+} from "@fiber-freight/shared";
+import { openDatabase } from "../apps/worker/src/db";
 import {
   FiberRpcClient,
   toHexU128,
-} from "../server/fiber-rpc";
+} from "../apps/worker/src/fiber-rpc";
 import {
   FiberTestnetPaymentRail,
   SimulatedPaymentRail,
-} from "../server/payment-rail";
-import { FreightPaymentService } from "../server/service";
+} from "../apps/worker/src/payment-rail";
+import { FreightPaymentService } from "../apps/worker/src/service";
 
 interface CapturedCall {
   method: string;
@@ -486,5 +486,57 @@ describe("Fiber RPC testnet integration & safety guards", () => {
     expect(rec.payment?.fiberPaymentPreimage).toBe(preimage);
     expect(sendCount).toBe(1);
     db.close();
+  });
+
+  it("sends official v0.10.1 connect_peer payload with pubkey, address, and save", async () => {
+    const mock = await startMockFiberServer(() => ({}));
+    closers.push(mock.close);
+    const client = new FiberRpcClient(mock.url);
+
+    await client.connectPeer({
+      pubkey: "02151cbe29e378df06b44ebc0a95428fb9d5a4f36cef14cdae7b98604d2bbd1efc",
+      address: "/ip4/127.0.0.1/tcp/8238",
+      save: false,
+    });
+
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0].method).toBe("connect_peer");
+    expect(mock.calls[0].params).toEqual([
+      {
+        pubkey: "02151cbe29e378df06b44ebc0a95428fb9d5a4f36cef14cdae7b98604d2bbd1efc",
+        address: "/ip4/127.0.0.1/tcp/8238",
+        save: false,
+      },
+    ]);
+  });
+
+  it("sends official v0.10.1 shutdown_channel payload with hex fee_rate and force: false", async () => {
+    const mock = await startMockFiberServer(() => ({}));
+    closers.push(mock.close);
+    const client = new FiberRpcClient(mock.url);
+
+    const closeScript = {
+      code_hash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+      hash_type: "type",
+      args: "0x1234567890abcdef1234567890abcdef12345678",
+    };
+
+    await client.shutdownChannel({
+      channelId: "0x44d76aa6301d2898619f091c41de91a684c85fd74a99bbc61b73fea4223b9983",
+      closeScript,
+      feeRateShannonsPerKb: 1000n,
+      force: false,
+    });
+
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0].method).toBe("shutdown_channel");
+    expect(mock.calls[0].params).toEqual([
+      {
+        channel_id: "0x44d76aa6301d2898619f091c41de91a684c85fd74a99bbc61b73fea4223b9983",
+        close_script: closeScript,
+        fee_rate: "0x3e8",
+        force: false,
+      },
+    ]);
   });
 });

@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "."),
+      "@fiber-freight/shared": path.resolve(__dirname, "packages/shared/src/types.ts"),
     },
   },
   test: {

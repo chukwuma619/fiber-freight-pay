@@ -1,25 +1,29 @@
 {
   "name": "fiber-freight-pay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Local v1 prototype demonstrating automated freight invoice-to-payout settlement on Nervos CKB Fiber Network (testnet + simulated mode).",
+  "description": "Monorepo for automated freight invoice-to-payout settlement on Nervos CKB Fiber Network: own Fiber node, background relay/reconciler worker, and Next.js website.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "dev": "next dev -H 127.0.0.1",
-    "build": "next build",
-    "start": "next start -H 127.0.0.1",
-    "test": "vitest run",
-    "typecheck": "next typegen && tsc --noEmit"
-  },
-  "dependencies": {
-    "next": "^16.5.3",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "build:shared": "npm run build -w @fiber-freight/shared",
+    "build:worker": "npm run build -w @fiber-freight/worker",
+    "build:web": "npm run build -w @fiber-freight/web",
+    "build": "npm run build:shared && npm run build:worker && npm run build:web",
+    "dev": "npm run build:shared && concurrently -n worker,web -c cyan,green \"npm run dev -w @fiber-freight/worker\" \"npm run dev -w @fiber-freight/web\"",
+    "dev:worker": "npm run build:shared && npm run dev -w @fiber-freight/worker",
+    "dev:web": "npm run build:shared && npm run dev -w @fiber-freight/web",
+    "start:worker": "npm run start -w @fiber-freight/worker",
+    "start:web": "npm run start -w @fiber-freight/web",
+    "typecheck": "npm run build:shared && npm run typecheck -w @fiber-freight/worker && npm run typecheck -w @fiber-freight/web",
+    "test": "npm run build:shared && vitest run"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "@types/react": "^19.1.2",
-    "@types/react-dom": "^19.1.2",
+    "concurrently": "^9.1.2",
     "typescript": "^5.8.3",
     "vitest": "^3.1.4"
   }
