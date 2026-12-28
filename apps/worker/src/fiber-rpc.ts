@@ -301,19 +301,20 @@ export class FiberRpcClient {
   newInvoice(params: {
     amountShannons: bigint;
     currency: "Fibt";
-    expirySeconds?: number;
+    expirySeconds?: number | null;
   }): Promise<FiberNewInvoiceResult> {
     if (params.currency !== "Fibt") {
       throw new MainnetForbiddenError("Only testnet (Fibt) invoices may be generated.");
     }
-    return this.call<FiberNewInvoiceResult>("new_invoice", [
-      {
-        amount: toHexU128(params.amountShannons),
-        currency: "Fibt",
-        description: "",
-        expiry: toHexU64(params.expirySeconds ?? 3600),
-      },
-    ]);
+    const body: Record<string, unknown> = {
+      amount: toHexU128(params.amountShannons),
+      currency: "Fibt",
+      description: "",
+    };
+    if (params.expirySeconds !== undefined && params.expirySeconds !== null) {
+      body.expiry = toHexU64(params.expirySeconds);
+    }
+    return this.call<FiberNewInvoiceResult>("new_invoice", [body]);
   }
 
   parseInvoice(invoice: string): Promise<FiberParseInvoiceResult> {

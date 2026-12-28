@@ -490,10 +490,10 @@ export class FiberTestnetPaymentRail implements PaymentRail {
       }
 
       // Privacy rule: empty description so no commercial info leaks into Fiber invoice data.
+      // Omit expiry so freight invoices remain open until paid or explicitly cancelled.
       const created = await this.carrier.newInvoice({
         amountShannons: params.amountShannons,
         currency: "Fibt",
-        expirySeconds: 3600,
       });
       const validated = assertTestnetInvoice(
         { invoice: created.invoice },

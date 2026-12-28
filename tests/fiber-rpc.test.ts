@@ -124,7 +124,7 @@ describe("Carrier Fiber RPC testnet integration & safety guards", () => {
         };
         expect(p.currency).toBe("Fibt");
         expect(p.amount).toMatch(/^0x[0-9a-f]+$/);
-        expect(p.expiry).toMatch(/^0x[0-9a-f]+$/);
+        expect(p.expiry).toBeUndefined();
         expect(p.description).toBe("");
         storedAmountHex = p.amount;
         return {
