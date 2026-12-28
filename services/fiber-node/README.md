@@ -1,6 +1,6 @@
-# Fiber Node Service (`nervos/fiber:0.10.1` — CKB Testnet Receiver Node)
+# Fiber Node Service (`v0.11.0-rc3-jit.6` — CKB Testnet JIT Receiver Node)
 
-Self-contained Docker wrapper around the **official `nervos/fiber:0.10.1` image** (alternative mirror: `ghcr.io/nervosnetwork/fiber:0.10.1`), configured strictly as the **carrier (receiver) node** on **CKB testnet (`pudge`)**. Payers scan the generated invoice QR code (or paste the `fibt1...` invoice) in **Fiber Studio** to pay it.
+Self-contained Docker build of the **JIT-enabled Fiber fork (`https://github.com/chukwuma619/fiber.git` @ `v0.11.0-rc3-jit.6`)**, configured strictly as the **carrier (receiver) node** on **CKB testnet (`pudge`)** registered with **Studio LSP** for zero-config inbound liquidity. Payers scan the generated invoice QR code (or paste the `fibt1...` invoice) in **Fiber Studio** (mobile/desktop) or a normal Fiber node to pay it.
 
 Aligned with the official Fiber docs:
 - <https://www.fiber.world/docs/quick-start/run-a-node>
@@ -15,6 +15,17 @@ Aligned with the official Fiber docs:
 - **Config rendering:** initializes `/fiber/config.yml` from the bundled official testnet template on first boot (preserved on subsequent restarts unless `FIBER_OVERWRITE_CONFIG=true`). Hard-rejects `chain: mainnet` on every boot.
 - **RPC security:** `docker-compose.yml` binds JSON-RPC (`8227`) to **`127.0.0.1` only** on the VPS host. The worker reaches it internally via `http://carrier-fiber:8227`. Never expose unauthenticated RPC publicly.
 - **Proxy tip:** `NO_PROXY=127.0.0.1,localhost` is set in the container to prevent `503 Service Unavailable` errors on local `fnn-cli` calls.
+
+## Studio LSP JIT Receiver Setup
+`entrypoint.sh` idempotently writes the three Studio LSP receiver keys into `/fiber/config.yml` (even on existing persistent volumes) and adds Studio LSP to `bootnode_addrs`:
+- `jit_lsp_pubkey`: `0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e`
+- `jit_max_amount`: `990000000000` (9,900 CKB above the 100 CKB reserve)
+- `jit_max_open_fee`: `1000000000` (10 CKB sender-paid open fee on first-time JIT open)
+- Multiaddr: `/ip4/89.167.51.39/tcp/8228/p2p/QmbR399QwPLJTfW8QE3LukD1f5aHZENqw6CkaT2AYhZZZS`
+
+On testnet, Studio LSP requires a **minimum 100 CKB** payment for a first-time JIT channel open. Once opened, Studio LSP keeps an inbound cushion on the channel for future receives of any size. The worker also auto-dials Studio LSP via `connect_peer` (`save: true`) whenever it isn't in `list_peers`.
+
+When upgrading from an older `v0.10.1` volume, `FIBER_AUTO_MIGRATE=true` passes `"y"` to `fnn`'s interactive RocksDB store migration prompt automatically.
 
 ## Common Operations (`fiber-ops.sh`)
 

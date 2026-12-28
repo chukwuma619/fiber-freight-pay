@@ -278,17 +278,69 @@ export class SimulatedPaymentRail implements PaymentRail {
 export interface FiberTestnetRailOptions {
   carrierRpcUrl: string;
   rpcTimeoutMs?: number;
+  jitLspPubkey?: string | null;
+  jitLspMultiaddr?: string | null;
 }
 
 export class FiberTestnetPaymentRail implements PaymentRail {
   readonly mode: PaymentMode = "FIBER_TESTNET";
   readonly assetLabel = TESTNET_ASSET_LABEL;
   private readonly carrier: FiberRpcClient;
+  private readonly jitLspPubkey: string | null;
+  private readonly jitLspMultiaddr: string | null;
+  private lastJitDialAttemptMs = 0;
 
   constructor(private readonly opts: FiberTestnetRailOptions) {
     this.carrier = new FiberRpcClient(opts.carrierRpcUrl.trim(), {
       timeoutMs: opts.rpcTimeoutMs ?? 15_000,
     });
+    this.jitLspPubkey = opts.jitLspPubkey?.trim() || null;
+    this.jitLspMultiaddr = opts.jitLspMultiaddr?.trim() || null;
+  }
+
+  private peerMatchesPubkey(
+    peer: Record<string, unknown>,
+    targetPubkey: string,
+  ): boolean {
+    const target = targetPubkey.toLowerCase().replace(/^0x/, "");
+    const raw =
+      typeof peer.pubkey === "string"
+        ? peer.pubkey
+        : typeof peer.node_id === "string"
+          ? peer.node_id
+          : "";
+    return raw.toLowerCase().replace(/^0x/, "") === target;
+  }
+
+  private async ensureJitLspPeer(client: FiberRpcClient): Promise<boolean> {
+    if (!this.jitLspPubkey) return false;
+    try {
+      const { peers } = await client.listPeers();
+      if (peers.some((p) => this.peerMatchesPubkey(p, this.jitLspPubkey!))) {
+        return true;
+      }
+      if (
+        this.jitLspMultiaddr &&
+        Date.now() - this.lastJitDialAttemptMs >= 15_000
+      ) {
+        this.lastJitDialAttemptMs = Date.now();
+        try {
+          await client.connectPeer({
+            address: this.jitLspMultiaddr,
+            save: true,
+          });
+          const after = await client.listPeers();
+          return after.peers.some((p) =>
+            this.peerMatchesPubkey(p, this.jitLspPubkey!),
+          );
+        } catch {
+          // Best-effort auto-dial; status stays responsive.
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }
 
   private async inspectNode(client: FiberRpcClient): Promise<NodeSummaryDTO> {
@@ -306,6 +358,7 @@ export class FiberTestnetPaymentRail implements PaymentRail {
       let readyChannelCount = 0;
       let readyLocalBalanceShannons = 0n;
       let readyRemoteBalanceShannons = 0n;
+      let jitLspConnected = false;
       let channelCount = Number(parseHexBigInt(info.channel_count));
       if (verifiedTestnet) {
         try {
@@ -320,6 +373,9 @@ export class FiberTestnetPaymentRail implements PaymentRail {
           }
         } catch (err) {
           netError = err instanceof Error ? err.message : String(err);
+        }
+        if (this.jitLspPubkey) {
+          jitLspConnected = await this.ensureJitLspPeer(client);
         }
       }
 
@@ -342,6 +398,8 @@ export class FiberTestnetPaymentRail implements PaymentRail {
         readyRemoteBalanceCkb: formatShannonsAsCkb(
           readyRemoteBalanceShannons.toString(),
         ),
+        jitLspPubkey: this.jitLspPubkey,
+        jitLspConnected,
         error: netError,
       };
     } catch (err) {
@@ -360,6 +418,8 @@ export class FiberTestnetPaymentRail implements PaymentRail {
         readyLocalBalanceCkb: "0",
         readyRemoteBalanceShannons: "0",
         readyRemoteBalanceCkb: "0",
+        jitLspPubkey: this.jitLspPubkey,
+        jitLspConnected: false,
         error: err instanceof Error ? err.message : String(err),
       };
     }

@@ -17,7 +17,7 @@ fiber-freight-pay/
 │   ├── worker/          # @fiber-freight/worker — Hono backend, Drizzle ORM (SQLite), carrier Fiber RPC, invoice poller
 │   └── web/             # @fiber-freight/web — Next.js 16 App Router website (runtime /api/[...path] proxy + QR invoice view)
 ├── services/
-│   └── fiber-node/      # Official nervos/fiber:0.10.1 testnet carrier (receiver) node wrapper + ops scripts
+│   └── fiber-node/      # JIT-enabled Fiber (v0.11.0-rc3-jit.6) testnet carrier (receiver) node + Studio LSP config
 ├── tests/               # Domain, Fiber RPC, worker poller, and Next.js proxy tests
 └── docker-compose.yml   # One-command VPS deployment on private freight_net bridge
 ```
@@ -26,7 +26,7 @@ fiber-freight-pay/
 Fiber Studio App (payer)
        │  scans QR / pastes fibt1... invoice & pays off-chain
        ▼
-services/fiber-node (carrier-fiber, nervos/fiber:0.10.1, P2P :8228 / RPC :8227)
+services/fiber-node (carrier-fiber, v0.11.0-rc3-jit.6 + Studio LSP JIT, P2P :8228 / RPC :8227)
        ▲  new_invoice / get_invoice / cancel_invoice (JSON-RPC 2.0, testnet ONLY)
        │
 apps/worker (Hono + Drizzle ORM + FiberRelayWorker, :4000)
@@ -35,7 +35,7 @@ apps/worker (Hono + Drizzle ORM + FiberRelayWorker, :4000)
 apps/web (Next.js, :3000) ◄──HTTP── Browser (shows invoice & QR barcode)
 ```
 
-- **Receiver-only node:** There is **no sender node** in this stack. When an order passes CMR/POD + 4-point invoice match + finance approval, the carrier node issues a single zero-metadata testnet Fiber invoice (`fibt1...`). The web app displays the invoice string and a scannable QR code (barcode) for the payer to scan and pay using **Fiber Studio**.
+- **Receiver-only node + JIT inbound liquidity (Studio LSP):** There is **no sender node** in this stack. `carrier-fiber` builds the JIT-enabled Fiber fork (`v0.11.0-rc3-jit.6`) and registers automatically with **Studio LSP** (`0323292c...`) so the carrier can receive payments from both **Fiber Studio** (mobile/desktop) and normal Fiber nodes without manually sourcing inbound channels. First-time JIT opens on testnet require `>= 100 CKB` (with a 10 CKB sender-paid open fee), so the default demo rate is `0.1` (`1,850.00 EUR` → `185 Test CKB`).
 - **Strict separation:** `apps/web` has zero direct SQLite or Fiber node dependencies. The worker (`4000`) and carrier Fiber RPC (`8227`) stay bound to `127.0.0.1` on the VPS host and communicate over the private Docker `freight_net` network.
 - **Automatic settlement detection:** `FiberRelayWorker` polls `get_invoice` periodically (every 5s by default) and the UI also polls every 3s while an invoice is awaiting payment, transitioning the order straight to `PAID` once settled.
 
@@ -89,7 +89,7 @@ Try the Bucharest → Belgrade workflow in **Simulated Mode**:
 
 ## Pilot Scenario: Bucharest → Belgrade
 
-A fictional Romanian freight forwarder (**Danube Freight Forwarding SRL**) pays a fictional Serbian subcontracted road carrier (**Balkan Road Express DOO**, non-EU) for a shipment from **Bucharest, RO → Belgrade, RS**, invoiced in **EUR** (e.g. `1,850.00 EUR` mapped to `18.50 Test CKB` at demo rate `0.01`).
+A fictional Romanian freight forwarder (**Danube Freight Forwarding SRL**) pays a fictional Serbian subcontracted road carrier (**Balkan Road Express DOO**, non-EU) for a shipment from **Bucharest, RO → Belgrade, RS**, invoiced in **EUR** (e.g. `1,850.00 EUR` mapped to `185 Test CKB` at demo rate `0.1`).
 
 ### What It Enforces
 - **4-point invoice matching** (carrier, order reference, exact cents amount, currency).

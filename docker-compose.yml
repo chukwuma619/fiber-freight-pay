@@ -3,7 +3,8 @@ services:
     build:
       context: ./services/fiber-node
       args:
-        FIBER_IMAGE: ${FIBER_IMAGE:-nervos/fiber:0.10.1}
+        FIBER_GIT_URL: ${FIBER_GIT_URL:-https://github.com/chukwuma619/fiber.git}
+        FIBER_GIT_REF: ${FIBER_GIT_REF:-v0.11.0-rc3-jit.6}
     restart: unless-stopped
     environment:
       FIBER_SECRET_KEY_PASSWORD: ${CARRIER_FIBER_SECRET_KEY_PASSWORD:-${FIBER_SECRET_KEY_PASSWORD:?Set FIBER_SECRET_KEY_PASSWORD in .env}}
@@ -13,6 +14,11 @@ services:
       FIBER_P2P_PORT: 8228
       FIBER_ANNOUNCED_ADDR: ${FIBER_ANNOUNCED_ADDR:-}
       FIBER_CKB_PRIVATE_KEY: ${FIBER_CKB_PRIVATE_KEY:-}
+      FIBER_AUTO_MIGRATE: ${FIBER_AUTO_MIGRATE:-true}
+      FIBER_JIT_LSP_PUBKEY: ${FIBER_JIT_LSP_PUBKEY:-0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e}
+      FIBER_JIT_LSP_MULTIADDR: ${FIBER_JIT_LSP_MULTIADDR:-/ip4/89.167.51.39/tcp/8228/p2p/QmbR399QwPLJTfW8QE3LukD1f5aHZENqw6CkaT2AYhZZZS}
+      FIBER_JIT_MAX_AMOUNT: ${FIBER_JIT_MAX_AMOUNT:-990000000000}
+      FIBER_JIT_MAX_OPEN_FEE: ${FIBER_JIT_MAX_OPEN_FEE:-1000000000}
       RUST_LOG: ${RUST_LOG:-info}
       NO_PROXY: 127.0.0.1,localhost
     ports:
@@ -31,7 +37,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 10
-      start_period: 15s
+      start_period: 20s
     networks:
       - freight_net
 
@@ -48,8 +54,10 @@ services:
       PORT: 4000
       DB_PATH: /app/data/freight-pay.sqlite
       PAYMENT_MODE: ${PAYMENT_MODE:-FIBER_TESTNET}
-      EUR_TO_TEST_CKB_RATE: ${EUR_TO_TEST_CKB_RATE:-0.01}
+      EUR_TO_TEST_CKB_RATE: ${EUR_TO_TEST_CKB_RATE:-0.1}
       FIBER_CARRIER_RPC_URL: ${FIBER_CARRIER_RPC_URL:-http://carrier-fiber:8227}
+      FIBER_JIT_LSP_PUBKEY: ${FIBER_JIT_LSP_PUBKEY:-0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e}
+      FIBER_JIT_LSP_MULTIADDR: ${FIBER_JIT_LSP_MULTIADDR:-/ip4/89.167.51.39/tcp/8228/p2p/QmbR399QwPLJTfW8QE3LukD1f5aHZENqw6CkaT2AYhZZZS}
       WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-5000}
     ports:
       # Bound to localhost ONLY — web container reaches it via http://worker:4000

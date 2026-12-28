@@ -61,6 +61,11 @@ fi
 FIBER_P2P_PORT="${FIBER_P2P_PORT:-8228}"
 FIBER_CKB_RPC_URL="${FIBER_CKB_RPC_URL:-https://testnet.ckbapp.dev/}"
 FIBER_ANNOUNCED_ADDR="${FIBER_ANNOUNCED_ADDR:-}"
+FIBER_JIT_LSP_PUBKEY="${FIBER_JIT_LSP_PUBKEY:-}"
+FIBER_JIT_MAX_AMOUNT="${FIBER_JIT_MAX_AMOUNT:-990000000000}"
+FIBER_JIT_MAX_OPEN_FEE="${FIBER_JIT_MAX_OPEN_FEE:-1000000000}"
+FIBER_JIT_LSP_MULTIADDR="${FIBER_JIT_LSP_MULTIADDR:-}"
+FIBER_AUTO_MIGRATE="${FIBER_AUTO_MIGRATE:-false}"
 
 mkdir -p "${KEY_DIR}"
 
@@ -173,6 +178,79 @@ if [ ! -f "${CONFIG_FILE}" ] || [ "${FIBER_OVERWRITE_CONFIG:-false}" = "true" ];
   echo "[fiber-node] Rendered config at ${CONFIG_FILE} from ${TEMPLATE_FILE}."
 fi
 
+# Idempotently apply Studio LSP JIT receiver keys and bootnode multiaddr
+# even when reusing an existing config.yml from a persistent Docker volume.
+if [ -n "${FIBER_JIT_LSP_PUBKEY}" ]; then
+  if ! printf '%s' "${FIBER_JIT_LSP_PUBKEY}" | grep -Eq '^(0x)?[0-9a-fA-F]{66}$'; then
+    echo "[fiber-node] ERROR: FIBER_JIT_LSP_PUBKEY must be a 66-character compressed hex pubkey." >&2
+    exit 1
+  fi
+  CLEAN_LSP_PUBKEY="${FIBER_JIT_LSP_PUBKEY#0x}"
+  TMP_CFG="$(mktemp)"
+  awk \
+    -v lsp_pubkey="${CLEAN_LSP_PUBKEY}" \
+    -v max_amount="${FIBER_JIT_MAX_AMOUNT}" \
+    -v max_open_fee="${FIBER_JIT_MAX_OPEN_FEE}" \
+    -v lsp_addr="${FIBER_JIT_LSP_MULTIADDR}" \
+    -v add_lsp_addr="$(if [ -n "${FIBER_JIT_LSP_MULTIADDR}" ] && ! grep -Fq "${FIBER_JIT_LSP_MULTIADDR}" "${CONFIG_FILE}"; then echo 1; else echo 0; fi)" \
+    '
+    BEGIN {
+      section = ""
+      wrote_jit = 0
+      in_bootnodes = 0
+      wrote_bootnode = 0
+    }
+    /^[a-zA-Z0-9_]+:/ {
+      if (section == "fiber" && in_bootnodes && add_lsp_addr == "1" && !wrote_bootnode) {
+        print "    - \"" lsp_addr "\""
+        wrote_bootnode = 1
+      }
+      in_bootnodes = 0
+      sec = $1
+      sub(/:$/, "", sec)
+      section = sec
+      print
+      next
+    }
+    {
+      if (section == "fiber") {
+        if ($0 ~ /^[[:space:]]*jit_(lsp_pubkey|max_amount|max_open_fee):[[:space:]]*/) {
+          next
+        }
+        if ($0 ~ /^[[:space:]]*bootnode_addrs:[[:space:]]*$/) {
+          print
+          in_bootnodes = 1
+          next
+        }
+        if (in_bootnodes) {
+          if ($0 ~ /^[[:space:]]*-/ || $0 ~ /^[[:space:]]*#/) {
+            print
+            next
+          }
+          if (add_lsp_addr == "1" && !wrote_bootnode) {
+            print "    - \"" lsp_addr "\""
+            wrote_bootnode = 1
+          }
+          in_bootnodes = 0
+        }
+        if ($0 ~ /^[[:space:]]*chain:[[:space:]]*testnet[[:space:]]*$/) {
+          print
+          if (!wrote_jit) {
+            print "  jit_lsp_pubkey: \"" lsp_pubkey "\""
+            print "  jit_max_amount: " max_amount
+            print "  jit_max_open_fee: " max_open_fee
+            wrote_jit = 1
+          }
+          next
+        }
+      }
+      print
+    }
+    ' "${CONFIG_FILE}" > "${TMP_CFG}"
+  mv "${TMP_CFG}" "${CONFIG_FILE}"
+  echo "[fiber-node] Configured Studio LSP JIT receiver (pubkey=${CLEAN_LSP_PUBKEY})."
+fi
+
 # Hard testnet safety guard (always enforced on every boot, including custom configs)
 if grep -Eq '^[[:space:]]*chain:[[:space:]]*mainnet[[:space:]]*$' "${CONFIG_FILE}"; then
   echo "[fiber-node] ERROR: Mainnet configuration detected in ${CONFIG_FILE}. Only CKB testnet (chain: testnet) is permitted." >&2
@@ -189,5 +267,8 @@ if [ "${DRY_RUN_RENDER}" = "1" ]; then
 fi
 
 shift # remove leading "fnn"
-echo "[fiber-node] Starting fnn (name=${FIBER_NODE_NAME:-unnamed}, chain=testnet, rpc=${EFFECTIVE_RPC_BIND}, p2p=${FIBER_P2P_PORT}, home=${FIBER_HOME})"
+echo "[fiber-node] Starting fnn (name=${FIBER_NODE_NAME:-unnamed}, chain=testnet, rpc=${EFFECTIVE_RPC_BIND}, p2p=${FIBER_P2P_PORT}, home=${FIBER_HOME}, jit_lsp=${FIBER_JIT_LSP_PUBKEY:-none}, auto_migrate=${FIBER_AUTO_MIGRATE})"
+if [ "${FIBER_AUTO_MIGRATE}" = "true" ]; then
+  exec fnn -c "${CONFIG_FILE}" -d "${FIBER_HOME}" --rpc-listening-addr "${EFFECTIVE_RPC_BIND}" "$@" <<< "y"
+fi
 exec fnn -c "${CONFIG_FILE}" -d "${FIBER_HOME}" --rpc-listening-addr "${EFFECTIVE_RPC_BIND}" "$@"

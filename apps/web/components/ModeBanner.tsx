@@ -110,6 +110,20 @@ export const ModeBanner: React.FC<NetworkDetailsPanelProps> = ({
                 {carrier.rpcUrl}
               </div>
 
+              {carrier.jitLspPubkey && (
+                <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[12px] font-medium text-slate-700">
+                  <span
+                    className={`inline-block h-1.5 w-1.5 rounded-full ${
+                      carrier.jitLspConnected
+                        ? "bg-emerald-500"
+                        : "animate-pulse bg-amber-500"
+                    }`}
+                  />
+                  Studio LSP (JIT):{" "}
+                  {carrier.jitLspConnected ? "Connected" : "Connecting…"}
+                </div>
+              )}
+
               {carrier.pubkey && (
                 <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2">
                   <span className="text-[11px] font-medium uppercase tracking-wide text-slate-400">

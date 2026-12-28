@@ -133,6 +133,8 @@ export interface NodeSummaryDTO {
   readyLocalBalanceCkb: string;
   readyRemoteBalanceShannons: string;
   readyRemoteBalanceCkb: string;
+  jitLspPubkey?: string | null;
+  jitLspConnected?: boolean;
   error: string | null;
 }
 

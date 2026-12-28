@@ -49,19 +49,28 @@ export function closeDatabase(db: AppDatabase): void {
 function seedDefaultSettings(db: AppDatabase): void {
   const envMode: PaymentMode =
     process.env.PAYMENT_MODE === "FIBER_TESTNET" ? "FIBER_TESTNET" : "SIMULATED";
+  const envRate = process.env.EUR_TO_TEST_CKB_RATE?.trim();
 
   db.insert(appSettings)
     .values([
       { key: "payment_mode", value: envMode },
       {
         key: "eur_to_test_ckb_rate",
-        value:
-          process.env.EUR_TO_TEST_CKB_RATE?.trim() ||
-          DEFAULT_EUR_TO_TEST_CKB_RATE,
+        value: envRate || DEFAULT_EUR_TO_TEST_CKB_RATE,
       },
     ])
     .onConflictDoNothing()
     .run();
+
+  if (envRate) {
+    db.insert(appSettings)
+      .values({ key: "eur_to_test_ckb_rate", value: envRate })
+      .onConflictDoUpdate({
+        target: appSettings.key,
+        set: { value: envRate },
+      })
+      .run();
+  }
 }
 
 export function withImmediateTransaction<T>(

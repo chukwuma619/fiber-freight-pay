@@ -583,4 +583,52 @@ describe("Carrier Fiber RPC testnet integration & safety guards", () => {
       },
     ]);
   });
+
+  it("auto-dials Studio LSP via connect_peer when jitLspPubkey is configured and missing from list_peers", async () => {
+    const lspPubkey =
+      "0323292c86026e71a3a70d2b1ca5a43dee8f1d6bc3deb990c78799eafa2f71fe1e";
+    const lspAddr =
+      "/ip4/89.167.51.39/tcp/8228/p2p/QmbR399QwPLJTfW8QE3LukD1f5aHZENqw6CkaT2AYhZZZS";
+    let connected = false;
+
+    const mock = await startMockFiberServer((method, params) => {
+      if (method === "node_info") {
+        return {
+          version: "0.11.0-rc3",
+          pubkey: "02carrier",
+          chain_hash: CKB_TESTNET_CHAIN_HASH,
+          channel_count: "0x0",
+          peers_count: connected ? "0x1" : "0x0",
+        };
+      }
+      if (method === "list_channels") {
+        return { channels: [] };
+      }
+      if (method === "list_peers") {
+        return {
+          peers: connected ? [{ pubkey: lspPubkey }] : [],
+        };
+      }
+      if (method === "connect_peer") {
+        expect(params).toEqual([{ address: lspAddr, save: true }]);
+        connected = true;
+        return {};
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    });
+    closers.push(mock.close);
+
+    const rail = new FiberTestnetPaymentRail({
+      carrierRpcUrl: mock.url,
+      jitLspPubkey: lspPubkey,
+      jitLspMultiaddr: lspAddr,
+    });
+    const status = await rail.getStatus();
+    expect(status.healthy).toBe(true);
+    expect(status.carrierNode?.jitLspPubkey).toBe(lspPubkey);
+    expect(status.carrierNode?.jitLspConnected).toBe(true);
+    expect(mock.calls.filter((c) => c.method === "connect_peer")).toHaveLength(
+      1,
+    );
+  });
 });
