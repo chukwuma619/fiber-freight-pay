@@ -6,10 +6,7 @@ import {
   CKB_TESTNET_CHAIN_HASH,
 } from "@fiber-freight/shared";
 import { closeDatabase, openDatabase } from "../apps/worker/src/db";
-import {
-  FiberRpcClient,
-  toHexU128,
-} from "../apps/worker/src/fiber-rpc";
+import { FiberRpcClient, toHexU128 } from "../apps/worker/src/fiber-rpc";
 import {
   FiberTestnetPaymentRail,
   SimulatedPaymentRail,
@@ -22,14 +19,24 @@ interface CapturedCall {
   rawBody: string;
 }
 
-function startMockFiberServer(handler: (method: string, params: unknown[]) => Promise<unknown> | unknown) {
+function startMockFiberServer(
+  handler: (method: string, params: unknown[]) => Promise<unknown> | unknown,
+) {
   const calls: CapturedCall[] = [];
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
     req.on("end", async () => {
-      const body = JSON.parse(raw) as { id: number; method: string; params: unknown[] };
-      calls.push({ method: body.method, params: body.params ?? [], rawBody: raw });
+      const body = JSON.parse(raw) as {
+        id: number;
+        method: string;
+        params: unknown[];
+      };
+      calls.push({
+        method: body.method,
+        params: body.params ?? [],
+        rawBody: raw,
+      });
       try {
         const result = await handler(body.method, body.params ?? []);
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -48,21 +55,23 @@ function startMockFiberServer(handler: (method: string, params: unknown[]) => Pr
     });
   });
 
-  return new Promise<{ url: string; calls: CapturedCall[]; close: () => Promise<void> }>(
-    (resolve) => {
-      server.listen(0, "127.0.0.1", () => {
-        const addr = server.address() as { port: number };
-        resolve({
-          url: `http://127.0.0.1:${addr.port}`,
-          calls,
-          close: () => new Promise((r) => server.close(() => r())),
-        });
+  return new Promise<{
+    url: string;
+    calls: CapturedCall[];
+    close: () => Promise<void>;
+  }>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address() as { port: number };
+      resolve({
+        url: `http://127.0.0.1:${addr.port}`,
+        calls,
+        close: () => new Promise((r) => server.close(() => r())),
       });
-    },
-  );
+    });
+  });
 }
 
-describe("Fiber RPC testnet integration & safety guards", () => {
+describe("Carrier Fiber RPC testnet integration & safety guards", () => {
   const closers: Array<() => Promise<void>> = [];
   afterEach(async () => {
     for (const c of closers.splice(0)) {
@@ -70,18 +79,21 @@ describe("Fiber RPC testnet integration & safety guards", () => {
     }
   });
 
-  it("executes full testnet adapter flow, uses exact hex u64/u128 schema, and leaks ZERO commercial details", async () => {
+  it("issues zero-metadata invoice on carrier node, reports local & remote balance, and tracks Open -> Received -> Paid", async () => {
     const preimage = `0x${crypto.randomBytes(32).toString("hex")}`;
-    const paymentHash = `0x${crypto.createHash("sha256").update(Buffer.from(preimage.slice(2), "hex")).digest("hex")}`;
+    const paymentHash = `0x${crypto
+      .createHash("sha256")
+      .update(Buffer.from(preimage.slice(2), "hex"))
+      .digest("hex")}`;
     const invoiceAddr = "fibt1mockinvoiceaddress0001";
     let storedAmountHex = "0x0";
-    let paymentStatus: "Inflight" | "Success" = "Inflight";
+    let invoiceStatus: "Open" | "Received" | "Paid" = "Open";
 
     const carrier = await startMockFiberServer((method, params) => {
       if (method === "node_info") {
         return {
-          version: "v0.11.0-rc3",
-          pubkey: "02carrier",
+          version: "v0.10.1",
+          pubkey: "02carrier0001",
           chain_hash: CKB_TESTNET_CHAIN_HASH,
           channel_count: "0x1",
           peers_count: "0x1",
@@ -94,17 +106,22 @@ describe("Fiber RPC testnet integration & safety guards", () => {
               channel_id: "0xch1",
               is_public: true,
               is_acceptor: true,
-              pubkey: "02forwarder",
+              pubkey: "02payer",
               state: { state_name: "ChannelReady" },
-              local_balance: toHexU128(10_000_000_000n),
-              remote_balance: toHexU128(10_000_000_000n),
+              local_balance: toHexU128(3_000_000_000n), // 30 CKB received
+              remote_balance: toHexU128(7_000_000_000n), // 70 CKB inbound capacity
               enabled: true,
             },
           ],
         };
       }
       if (method === "new_invoice") {
-        const p = params[0] as { amount: string; currency: string; description?: string; expiry?: string };
+        const p = params[0] as {
+          amount: string;
+          currency: string;
+          description?: string;
+          expiry?: string;
+        };
         expect(p.currency).toBe("Fibt");
         expect(p.amount).toMatch(/^0x[0-9a-f]+$/);
         expect(p.expiry).toMatch(/^0x[0-9a-f]+$/);
@@ -119,85 +136,20 @@ describe("Fiber RPC testnet integration & safety guards", () => {
           },
         };
       }
-      throw new Error(`Unexpected carrier method: ${method}`);
-    });
-    closers.push(carrier.close);
-
-    const forwarder = await startMockFiberServer((method, params) => {
-      if (method === "node_info") {
+      if (method === "get_invoice") {
         return {
-          version: "v0.11.0-rc3",
-          pubkey: "02forwarder",
-          chain_hash: CKB_TESTNET_CHAIN_HASH,
-          channel_count: "0x1",
-          peers_count: "0x1",
-        };
-      }
-      if (method === "list_channels") {
-        return {
-          channels: [
-            {
-              channel_id: "0xch1",
-              is_public: true,
-              is_acceptor: false,
-              pubkey: "02carrier",
-              state: { state_name: "ChannelReady" },
-              local_balance: toHexU128(20_000_000_000n),
-              remote_balance: toHexU128(0n),
-              enabled: true,
-            },
-          ],
-        };
-      }
-      if (method === "parse_invoice") {
-        return {
+          invoice_address: invoiceAddr,
           invoice: {
             currency: "Fibt",
             amount: storedAmountHex,
             data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] },
           },
+          status: invoiceStatus,
         };
       }
-      if (method === "send_payment") {
-        const p = params[0] as { dry_run?: boolean; timeout?: string; custom_records?: unknown };
-        expect(p.custom_records).toBeUndefined();
-        expect(p.timeout).toMatch(/^0x[0-9a-f]+$/);
-        if (p.dry_run) {
-          return {
-            payment_hash: paymentHash,
-            payment_preimage: null,
-            status: "Created",
-            created_at: "0x1",
-            last_updated_at: "0x1",
-            failed_error: null,
-            fee: "0x2710",
-          };
-        }
-        paymentStatus = "Success";
-        return {
-          payment_hash: paymentHash,
-          payment_preimage: null,
-          status: "Inflight",
-          created_at: "0x1",
-          last_updated_at: "0x1",
-          failed_error: null,
-          fee: "0x2710",
-        };
-      }
-      if (method === "get_payment") {
-        return {
-          payment_hash: paymentHash,
-          payment_preimage: paymentStatus === "Success" ? preimage : null,
-          status: paymentStatus,
-          created_at: "0x1",
-          last_updated_at: "0x2",
-          failed_error: null,
-          fee: "0x2710",
-        };
-      }
-      throw new Error(`Unexpected forwarder method: ${method}`);
+      throw new Error(`Unexpected carrier method: ${method}`);
     });
-    closers.push(forwarder.close);
+    closers.push(carrier.close);
 
     const db = openDatabase(":memory:");
     const service = new FreightPaymentService(
@@ -205,15 +157,18 @@ describe("Fiber RPC testnet integration & safety guards", () => {
       {
         SIMULATED: new SimulatedPaymentRail(db),
         FIBER_TESTNET: new FiberTestnetPaymentRail({
-          forwarderRpcUrl: forwarder.url,
           carrierRpcUrl: carrier.url,
-          pollIntervalMs: 25,
-          pollTimeoutMs: 1000,
         }),
       },
-      { forwarderRpcUrl: forwarder.url, carrierRpcUrl: carrier.url },
+      { carrierRpcUrl: carrier.url },
     );
     service.setPaymentMode("FIBER_TESTNET");
+
+    // Check node status reports both local (received) and remote (inbound) balances
+    const cfg = await service.getAppConfig();
+    expect(cfg.railStatus.healthy).toBe(true);
+    expect(cfg.railStatus.carrierNode?.readyLocalBalanceCkb).toBe("30");
+    expect(cfg.railStatus.carrierNode?.readyRemoteBalanceCkb).toBe("70");
 
     const order = service.createShipment({
       reference: "TO-2026-RO-RS-9001",
@@ -237,13 +192,34 @@ describe("Fiber RPC testnet integration & safety guards", () => {
       amountCents: 185000,
       currency: "EUR",
     });
+
     const approved = await service.approveInvoice(order.id);
     expect(approved.paymentAttempt?.ok).toBe(true);
-    expect(approved.paymentAttempt?.code).toBe("PAID");
+    expect(approved.paymentAttempt?.code).toBe("AWAITING_PAYMENT");
     expect(approved.shipment.latestPayment?.mode).toBe("FIBER_TESTNET");
+    expect(approved.shipment.latestPayment?.fiberInvoiceAddress).toBe(
+      invoiceAddr,
+    );
     expect(approved.shipment.latestPayment?.fiberPaymentHash).toBe(paymentHash);
-    expect(approved.shipment.latestPayment?.fiberPaymentPreimage).toBe(preimage);
-    expect(approved.shipment.latestPayment?.fiberFeeShannons).toBe("10000");
+
+    // Open -> still awaiting
+    const openCheck = await service.reconcilePayment(order.id);
+    expect(openCheck.ok).toBe(false);
+    expect(openCheck.code).toBe("AWAITING_PAYMENT");
+
+    // Received -> still awaiting
+    invoiceStatus = "Received";
+    const receivedCheck = await service.reconcilePayment(order.id);
+    expect(receivedCheck.ok).toBe(false);
+    expect(receivedCheck.code).toBe("AWAITING_PAYMENT");
+    expect(receivedCheck.message).toMatch(/waiting for settlement/i);
+
+    // Paid -> settled!
+    invoiceStatus = "Paid";
+    const paidCheck = await service.reconcilePayment(order.id);
+    expect(paidCheck.ok).toBe(true);
+    expect(paidCheck.code).toBe("PAID");
+    expect(paidCheck.shipment?.status).toBe("PAID");
 
     // Privacy invariant: NO commercial fields appear in any RPC request body
     const forbiddenTerms = [
@@ -258,11 +234,119 @@ describe("Fiber RPC testnet integration & safety guards", () => {
       "INV-SECRET-9001",
       "Marko",
     ];
-    for (const c of [...carrier.calls, ...forwarder.calls]) {
+    for (const c of carrier.calls) {
       for (const term of forbiddenTerms) {
-        expect(c.rawBody, `leaked "${term}" in ${c.method}`).not.toContain(term);
+        expect(c.rawBody, `leaked "${term}" in ${c.method}`).not.toContain(
+          term,
+        );
       }
     }
+    closeDatabase(db);
+  });
+
+  it("handles Expired/Cancelled get_invoice statuses and sends cancel_invoice RPC payload", async () => {
+    const paymentHash = `0x${"ab".repeat(32)}`;
+    let invoiceStatus: "Open" | "Expired" | "Cancelled" = "Open";
+
+    const carrier = await startMockFiberServer((method) => {
+      if (method === "node_info") {
+        return {
+          version: "v0.10.1",
+          pubkey: "02carrier",
+          chain_hash: CKB_TESTNET_CHAIN_HASH,
+          channel_count: "0x0",
+          peers_count: "0x0",
+        };
+      }
+      if (method === "new_invoice") {
+        return {
+          invoice_address: "fibt1expcancel",
+          invoice: {
+            currency: "Fibt",
+            amount: toHexU128(1_000_000_000n),
+            data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] },
+          },
+        };
+      }
+      if (method === "get_invoice") {
+        return {
+          invoice_address: "fibt1expcancel",
+          invoice: {
+            currency: "Fibt",
+            amount: toHexU128(1_000_000_000n),
+            data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] },
+          },
+          status: invoiceStatus,
+        };
+      }
+      if (method === "cancel_invoice") {
+        invoiceStatus = "Cancelled";
+        return {
+          invoice_address: "fibt1expcancel",
+          invoice: {
+            currency: "Fibt",
+            amount: toHexU128(1_000_000_000n),
+            data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] },
+          },
+          status: "Cancelled",
+        };
+      }
+      return {};
+    });
+    closers.push(carrier.close);
+
+    const db = openDatabase(":memory:");
+    const service = new FreightPaymentService(
+      db,
+      {
+        SIMULATED: new SimulatedPaymentRail(db),
+        FIBER_TESTNET: new FiberTestnetPaymentRail({
+          carrierRpcUrl: carrier.url,
+        }),
+      },
+      { carrierRpcUrl: carrier.url },
+    );
+    service.setPaymentMode("FIBER_TESTNET");
+
+    const order = service.createShipment({
+      reference: "TO-2026-CANCEL",
+      forwarderName: "Danube SRL",
+      carrierName: "Balkan DOO",
+      carrierCountry: "Serbia",
+      origin: "Bucharest",
+      destination: "Belgrade",
+      agreedAmountCents: 100000,
+      currency: "EUR",
+    });
+    await service.recordDeliveryProof(order.id, {
+      cmrNumber: "CMR-C1",
+      deliveredAt: "2026-12-26T10:00:00.000Z",
+      signedBy: "Receiver",
+    });
+    service.registerInvoice(order.id, {
+      invoiceNumber: "INV-C1",
+      carrierName: "Balkan DOO",
+      orderReference: "TO-2026-CANCEL",
+      amountCents: 100000,
+      currency: "EUR",
+    });
+    await service.approveInvoice(order.id);
+
+    const cancelRes = await service.cancelInvoice(order.id);
+    expect(cancelRes.ok).toBe(true);
+    expect(cancelRes.code).toBe("INVOICE_CANCELLED");
+    const cancelCall = carrier.calls.find((c) => c.method === "cancel_invoice");
+    expect(cancelCall?.params).toEqual([{ payment_hash: paymentHash }]);
+
+    // Reissue and expire
+    invoiceStatus = "Open";
+    await service.triggerPayment(order.id);
+    invoiceStatus = "Expired";
+    const expRes = await service.reconcilePayment(order.id);
+    expect(expRes.ok).toBe(false);
+    expect(expRes.code).toBe("INVOICE_EXPIRED");
+    expect(expRes.shipment?.status).toBe("PAYMENT_FAILED");
+
     closeDatabase(db);
   });
 
@@ -290,12 +374,14 @@ describe("Fiber RPC testnet integration & safety guards", () => {
     });
     closers.push(mainnetNode.close);
 
-    const rail = new FiberTestnetPaymentRail({ forwarderRpcUrl: mainnetNode.url });
+    const rail = new FiberTestnetPaymentRail({
+      carrierRpcUrl: mainnetNode.url,
+    });
     const status = await rail.getStatus();
     expect(status.healthy).toBe(false);
     expect(status.error).toMatch(/mainnet/i);
 
-    const prep = await rail.prepareInvoice({
+    const prep = await rail.createPaymentInvoice({
       amountShannons: 100n,
       providedInvoice: "fibb1bad",
     });
@@ -313,18 +399,18 @@ describe("Fiber RPC testnet integration & safety guards", () => {
     ).toThrow(/testnet/i);
   });
 
-  it("NEVER silently falls back to SIMULATED when FIBER_TESTNET node is unreachable", async () => {
+  it("NEVER silently falls back to SIMULATED when FIBER_TESTNET carrier node is unreachable", async () => {
     const db = openDatabase(":memory:");
     const service = new FreightPaymentService(
       db,
       {
         SIMULATED: new SimulatedPaymentRail(db),
         FIBER_TESTNET: new FiberTestnetPaymentRail({
-          forwarderRpcUrl: "http://127.0.0.1:19997",
+          carrierRpcUrl: "http://127.0.0.1:19997",
           rpcTimeoutMs: 400,
         }),
       },
-      { forwarderRpcUrl: "http://127.0.0.1:19997", carrierRpcUrl: null },
+      { carrierRpcUrl: "http://127.0.0.1:19997" },
     );
     service.setPaymentMode("FIBER_TESTNET");
 
@@ -349,7 +435,6 @@ describe("Fiber RPC testnet integration & safety guards", () => {
       orderReference: "TO-2026-NOFALLBACK",
       amountCents: 10000,
       currency: "EUR",
-      fiberPaymentRequest: "fibt1test",
     });
     const res = await service.approveInvoice(order.id);
     expect(res.paymentAttempt?.ok).toBe(false);
@@ -359,39 +444,23 @@ describe("Fiber RPC testnet integration & safety guards", () => {
     closeDatabase(db);
   });
 
-  it("handles Fiber RPC send_payment timeout as UNCERTAIN and reconciles via get_payment", async () => {
-    const preimage = `0x${crypto.randomBytes(32).toString("hex")}`;
-    const paymentHash = `0x${crypto.createHash("sha256").update(Buffer.from(preimage.slice(2), "hex")).digest("hex")}`;
-    let sendCount = 0;
+  it("keeps invoice AWAITING_PAYMENT on transient get_invoice RPC timeout", async () => {
+    const paymentHash = `0x${"cd".repeat(32)}`;
+    let shouldHang = false;
 
-    const hangingNode = await startMockFiberServer(async (method, params) => {
+    const carrier = await startMockFiberServer(async (method) => {
       if (method === "node_info") {
         return {
-          version: "v0.11.0-rc3",
-          pubkey: "02fwd",
+          version: "v0.10.1",
+          pubkey: "02car",
           chain_hash: CKB_TESTNET_CHAIN_HASH,
-          channel_count: "0x1",
-          peers_count: "0x1",
+          channel_count: "0x0",
+          peers_count: "0x0",
         };
       }
-      if (method === "list_channels") {
+      if (method === "new_invoice") {
         return {
-          channels: [
-            {
-              channel_id: "0xch1",
-              is_public: true,
-              is_acceptor: false,
-              pubkey: "02car",
-              state: { state_name: "ChannelReady" },
-              local_balance: toHexU128(20_000_000_000n),
-              remote_balance: "0x0",
-              enabled: true,
-            },
-          ],
-        };
-      }
-      if (method === "parse_invoice") {
-        return {
+          invoice_address: "fibt1timeout",
           invoice: {
             currency: "Fibt",
             amount: toHexU128(1_000_000_000n),
@@ -399,38 +468,23 @@ describe("Fiber RPC testnet integration & safety guards", () => {
           },
         };
       }
-      if (method === "send_payment") {
-        const p = params[0] as { dry_run?: boolean };
-        if (p.dry_run) {
-          return {
-            payment_hash: paymentHash,
-            payment_preimage: null,
-            status: "Created",
-            created_at: "0x1",
-            last_updated_at: "0x1",
-            failed_error: null,
-            fee: "0x0",
-          };
+      if (method === "get_invoice") {
+        if (shouldHang) {
+          await new Promise((r) => setTimeout(r, 800));
         }
-        sendCount += 1;
-        // Hang longer than client timeout
-        await new Promise((r) => setTimeout(r, 800));
-        return { status: "Success" };
-      }
-      if (method === "get_payment") {
         return {
-          payment_hash: paymentHash,
-          payment_preimage: preimage,
-          status: "Success",
-          created_at: "0x1",
-          last_updated_at: "0x2",
-          failed_error: null,
-          fee: "0x3e8",
+          invoice_address: "fibt1timeout",
+          invoice: {
+            currency: "Fibt",
+            amount: toHexU128(1_000_000_000n),
+            data: { timestamp: "0x1", payment_hash: paymentHash, attrs: [] },
+          },
+          status: "Open",
         };
       }
       return {};
     });
-    closers.push(hangingNode.close);
+    closers.push(carrier.close);
 
     const db = openDatabase(":memory:");
     const service = new FreightPaymentService(
@@ -438,11 +492,11 @@ describe("Fiber RPC testnet integration & safety guards", () => {
       {
         SIMULATED: new SimulatedPaymentRail(db),
         FIBER_TESTNET: new FiberTestnetPaymentRail({
-          forwarderRpcUrl: hangingNode.url,
+          carrierRpcUrl: carrier.url,
           rpcTimeoutMs: 200,
         }),
       },
-      { forwarderRpcUrl: hangingNode.url, carrierRpcUrl: null },
+      { carrierRpcUrl: carrier.url },
     );
     service.setPaymentMode("FIBER_TESTNET");
 
@@ -453,7 +507,7 @@ describe("Fiber RPC testnet integration & safety guards", () => {
       carrierCountry: "Serbia",
       origin: "Bucharest",
       destination: "Belgrade",
-      agreedAmountCents: 100000, // 10 Test CKB = 1_000_000_000 shannons
+      agreedAmountCents: 100000,
       currency: "EUR",
     });
     await service.recordDeliveryProof(order.id, {
@@ -467,24 +521,14 @@ describe("Fiber RPC testnet integration & safety guards", () => {
       orderReference: "TO-2026-TIMEOUT",
       amountCents: 100000,
       currency: "EUR",
-      fiberPaymentRequest: "fibt1timeout",
     });
-    const res = await service.approveInvoice(order.id);
-    expect(res.paymentAttempt?.ok).toBe(false);
-    expect(res.paymentAttempt?.code).toBe("UNCERTAIN");
-    expect(sendCount).toBe(1);
+    await service.approveInvoice(order.id);
 
-    // Retry blocked
-    const dup = await service.triggerPayment(order.id);
-    expect(dup.code).toBe("DUPLICATE_PAYMENT_PREVENTED");
-    expect(sendCount).toBe(1);
-
-    // Reconcile resolves via get_payment without calling send_payment again
-    const rec = await service.reconcilePayment(order.id);
-    expect(rec.ok).toBe(true);
-    expect(rec.code).toBe("PAID");
-    expect(rec.payment?.fiberPaymentPreimage).toBe(preimage);
-    expect(sendCount).toBe(1);
+    shouldHang = true;
+    const res = await service.reconcilePayment(order.id);
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe("AWAITING_PAYMENT");
+    expect(res.shipment?.status).toBe("AWAITING_PAYMENT");
     closeDatabase(db);
   });
 

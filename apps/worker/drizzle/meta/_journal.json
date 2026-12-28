@@ -8,6 +8,13 @@
       "when": 1798294769506,
       "tag": "0000_real_colleen_wing",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1798454489237,
+      "tag": "0001_funny_blindfold",
+      "breakpoints": true
     }
   ]
 }

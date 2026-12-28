@@ -6,18 +6,12 @@ import {
   type PaymentMode,
   type RailStatusDTO,
 } from "@fiber-freight/shared";
-import {
-  getSetting,
-  setSetting,
-  withImmediateTransaction,
-  type AppDatabase,
-} from "./db.js";
+import { type AppDatabase } from "./db.js";
 import { simulatedFiberPayments } from "./schema.js";
 import {
   assertTestnetInvoice,
   assertTestnetNode,
   FiberRpcClient,
-  FiberRpcError,
   FiberRpcNetworkError,
   FiberRpcTimeoutError,
   isChannelReady,
@@ -29,68 +23,38 @@ import {
 export const SIM_ASSET_LABEL = "Testnet CKB (SIMULATED — not real EUR)";
 export const TESTNET_ASSET_LABEL = "Testnet CKB (Fibt — not real EUR)";
 
-export interface PrepareInvoiceResult {
+export interface CreateInvoiceResult {
   ok: true;
   invoiceAddress: string;
   paymentHash: string;
 }
 
-export interface PrepareInvoiceFailure {
+export interface CreateInvoiceFailure {
   ok: false;
   code:
     | "MAINNET_FORBIDDEN"
     | "WRONG_NETWORK"
     | "FIBER_TESTNET_UNAVAILABLE"
-    | "CARRIER_INVOICE_REQUIRED"
     | "INVALID_INVOICE";
   reason: string;
 }
 
-export interface LiquidityCheckResult {
-  ok: boolean;
-  availableShannons: bigint;
-  code?: "INSUFFICIENT_FUNDS" | "FIBER_TESTNET_UNAVAILABLE" | "MAINNET_FORBIDDEN" | "WRONG_NETWORK";
-  reason?: string;
-}
-
-export type PaymentExecutionResult =
+export type InvoiceCheckResult =
   | {
-      outcome: "SUCCEEDED";
+      outcome: "PAID";
       paymentHash: string;
-      paymentPreimage: string;
-      feeShannons: string;
+      paymentPreimage: string | null;
+      feeShannons: string | null;
+    }
+  | {
+      outcome: "PENDING";
+      paymentHash: string;
+      invoiceStatus: "Open" | "Received" | "Unknown";
+      reason: string;
     }
   | {
       outcome: "FAILED";
-      code:
-        | "INSUFFICIENT_FUNDS"
-        | "FIBER_PAYMENT_FAILED"
-        | "FIBER_TESTNET_UNAVAILABLE"
-        | "MAINNET_FORBIDDEN"
-        | "WRONG_NETWORK";
-      reason: string;
-    }
-  | {
-      outcome: "UNCERTAIN";
-      paymentHash: string;
-      reason: string;
-    };
-
-export type PaymentReconcileResult =
-  | {
-      outcome: "SUCCEEDED";
-      paymentHash: string;
-      paymentPreimage: string;
-      feeShannons: string;
-    }
-  | {
-      outcome: "FAILED";
-      code: string;
-      reason: string;
-    }
-  | {
-      outcome: "UNCERTAIN";
-      paymentHash: string;
+      code: "INVOICE_EXPIRED" | "INVOICE_CANCELLED" | "FIBER_PAYMENT_FAILED";
       reason: string;
     };
 
@@ -98,61 +62,50 @@ export interface PaymentRail {
   readonly mode: PaymentMode;
   readonly assetLabel: string;
   getStatus(): Promise<RailStatusDTO>;
-  prepareInvoice(params: {
+  createPaymentInvoice(params: {
     amountShannons: bigint;
     providedInvoice?: string | null;
-  }): Promise<PrepareInvoiceResult | PrepareInvoiceFailure>;
-  checkLiquidity(params: {
-    amountShannons: bigint;
-    invoiceAddress: string;
-  }): Promise<LiquidityCheckResult>;
-  executePayment(params: {
-    invoiceAddress: string;
+  }): Promise<CreateInvoiceResult | CreateInvoiceFailure>;
+  checkInvoiceStatus(params: {
     paymentHash: string;
-    amountShannons: bigint;
-  }): Promise<PaymentExecutionResult>;
-  reconcilePayment(params: {
+  }): Promise<InvoiceCheckResult>;
+  cancelInvoice(params: {
     paymentHash: string;
-  }): Promise<PaymentReconcileResult>;
+  }): Promise<{ ok: boolean; reason?: string }>;
 }
 
 export class SimulatedPaymentRail implements PaymentRail {
   readonly mode: PaymentMode = "SIMULATED";
   readonly assetLabel = SIM_ASSET_LABEL;
-  private readonly simFeeShannons = 100_000n; // 0.001 Test CKB
 
   constructor(private readonly db: AppDatabase) {}
 
   async getStatus(): Promise<RailStatusDTO> {
-    const balanceStr = getSetting(this.db, "sim_balance_shannons", "0");
-    const timeoutNext = getSetting(this.db, "sim_timeout_next", "0") === "1";
-    const timeoutOutcome =
-      getSetting(this.db, "sim_timeout_outcome", "Success") === "Failed"
-        ? "Failed"
-        : "Success";
     return {
       mode: "SIMULATED",
       healthy: true,
       assetLabel: this.assetLabel,
-      simulatedBalanceShannons: balanceStr,
-      simulatedBalanceCkb: formatShannonsAsCkb(balanceStr),
-      simulatedTimeoutNext: timeoutNext,
-      simulatedTimeoutOutcome: timeoutOutcome,
+      carrierNode: null,
       error: null,
     };
   }
 
-  async prepareInvoice(params: {
+  async createPaymentInvoice(params: {
     amountShannons: bigint;
     providedInvoice?: string | null;
-  }): Promise<PrepareInvoiceResult | PrepareInvoiceFailure> {
-    if (params.providedInvoice && params.providedInvoice.trim().startsWith("fibb")) {
+  }): Promise<CreateInvoiceResult | CreateInvoiceFailure> {
+    if (
+      params.providedInvoice &&
+      params.providedInvoice.trim().startsWith("fibb")
+    ) {
       return {
         ok: false,
         code: "MAINNET_FORBIDDEN",
-        reason: "Mainnet Fiber invoice (fibb...) is forbidden even in simulated mode.",
+        reason:
+          "Mainnet Fiber invoice (fibb...) is forbidden even in simulated mode.",
       };
     }
+
     const preimageBytes = crypto.randomBytes(32);
     const preimageHex = `0x${preimageBytes.toString("hex")}`;
     const paymentHashHex = `0x${crypto
@@ -160,7 +113,8 @@ export class SimulatedPaymentRail implements PaymentRail {
       .update(preimageBytes)
       .digest("hex")}`;
     // Simulated invoice intentionally contains NO commercial details.
-    const invoiceAddress = `fibt_sim_${paymentHashHex.slice(2, 26)}`;
+    const invoiceAddress =
+      params.providedInvoice?.trim() || `fibt_sim_${paymentHashHex.slice(2, 26)}`;
 
     this.db
       .insert(simulatedFiberPayments)
@@ -168,9 +122,9 @@ export class SimulatedPaymentRail implements PaymentRail {
         paymentHash: paymentHashHex,
         paymentPreimage: preimageHex,
         amountShannons: params.amountShannons.toString(),
-        status: "Inflight",
-        resolvedStatus: "Success",
-        feeShannons: this.simFeeShannons.toString(),
+        status: "Open",
+        resolvedStatus: "Open",
+        feeShannons: "0",
         failedError: null,
         createdAt: new Date().toISOString(),
       })
@@ -179,9 +133,9 @@ export class SimulatedPaymentRail implements PaymentRail {
         set: {
           paymentPreimage: preimageHex,
           amountShannons: params.amountShannons.toString(),
-          status: "Inflight",
-          resolvedStatus: "Success",
-          feeShannons: this.simFeeShannons.toString(),
+          status: "Open",
+          resolvedStatus: "Open",
+          feeShannons: "0",
           failedError: null,
           createdAt: new Date().toISOString(),
         },
@@ -195,193 +149,146 @@ export class SimulatedPaymentRail implements PaymentRail {
     };
   }
 
-  async checkLiquidity(params: {
-    amountShannons: bigint;
-    invoiceAddress: string;
-  }): Promise<LiquidityCheckResult> {
-    const balance = BigInt(getSetting(this.db, "sim_balance_shannons", "0"));
-    if (balance < params.amountShannons) {
+  async checkInvoiceStatus(params: {
+    paymentHash: string;
+  }): Promise<InvoiceCheckResult> {
+    const simRow = this.db
+      .select()
+      .from(simulatedFiberPayments)
+      .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+      .get();
+
+    if (!simRow) {
       return {
-        ok: false,
-        availableShannons: balance,
-        code: "INSUFFICIENT_FUNDS",
-        reason: `Insufficient simulated balance: need ${formatShannonsAsCkb(params.amountShannons.toString())} Test CKB, have ${formatShannonsAsCkb(balance.toString())} Test CKB.`,
+        outcome: "FAILED",
+        code: "FIBER_PAYMENT_FAILED",
+        reason: "Simulated invoice record not found.",
       };
     }
-    return {
-      ok: true,
-      availableShannons: balance,
-    };
-  }
 
-  async executePayment(params: {
-    invoiceAddress: string;
-    paymentHash: string;
-    amountShannons: bigint;
-  }): Promise<PaymentExecutionResult> {
-    return withImmediateTransaction(this.db, (tx) => {
-      const balance = BigInt(getSetting(tx, "sim_balance_shannons", "0"));
-      if (balance < params.amountShannons) {
-        return {
-          outcome: "FAILED",
-          code: "INSUFFICIENT_FUNDS",
-          reason: `Insufficient simulated balance: need ${formatShannonsAsCkb(params.amountShannons.toString())} Test CKB, have ${formatShannonsAsCkb(balance.toString())} Test CKB.`,
-        };
-      }
-
-      const simRow = tx
-        .select({
-          paymentHash: simulatedFiberPayments.paymentHash,
-          paymentPreimage: simulatedFiberPayments.paymentPreimage,
-          feeShannons: simulatedFiberPayments.feeShannons,
-        })
-        .from(simulatedFiberPayments)
-        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
-        .get();
-
-      if (!simRow) {
-        return {
-          outcome: "FAILED",
-          code: "FIBER_PAYMENT_FAILED",
-          reason: "Simulated invoice record missing.",
-        };
-      }
-
-      // Reserve funds from simulated wallet immediately on dispatch.
-      const nextBalance = balance - params.amountShannons;
-      setSetting(tx, "sim_balance_shannons", nextBalance.toString());
-
-      const shouldTimeout = getSetting(tx, "sim_timeout_next", "0") === "1";
-      const timeoutOutcome =
-        getSetting(tx, "sim_timeout_outcome", "Success") === "Failed"
-          ? "Failed"
-          : "Success";
-
-      if (shouldTimeout) {
-        setSetting(tx, "sim_timeout_next", "0");
-        tx.update(simulatedFiberPayments)
-          .set({
-            status: "Inflight",
-            resolvedStatus: timeoutOutcome,
-            failedError:
-              timeoutOutcome === "Failed"
-                ? "Simulated downstream channel error"
-                : null,
-          })
-          .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
-          .run();
-        return {
-          outcome: "UNCERTAIN",
-          paymentHash: params.paymentHash,
-          reason:
-            "Simulated network timeout after dispatch. Payment may have succeeded or failed — reconcile status before retrying.",
-        };
-      }
-
-      tx.update(simulatedFiberPayments)
-        .set({ status: "Success", resolvedStatus: "Success" })
-        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
-        .run();
-
+    if (simRow.status === "Paid" || simRow.status === "Success") {
       return {
-        outcome: "SUCCEEDED",
+        outcome: "PAID",
         paymentHash: simRow.paymentHash,
         paymentPreimage: simRow.paymentPreimage,
         feeShannons: simRow.feeShannons,
       };
-    });
-  }
+    }
 
-  async reconcilePayment(params: {
-    paymentHash: string;
-  }): Promise<PaymentReconcileResult> {
-    return withImmediateTransaction(this.db, (tx) => {
-      const simRow = tx
-        .select()
-        .from(simulatedFiberPayments)
-        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
-        .get();
+    if (simRow.status === "Expired") {
+      return {
+        outcome: "FAILED",
+        code: "INVOICE_EXPIRED",
+        reason: "Simulated Fiber invoice expired before payment.",
+      };
+    }
 
-      if (!simRow) {
-        return {
-          outcome: "FAILED",
-          code: "PAYMENT_NOT_FOUND",
-          reason: "Simulated payment hash not found in local simulated store.",
-        };
-      }
+    if (simRow.status === "Cancelled") {
+      return {
+        outcome: "FAILED",
+        code: "INVOICE_CANCELLED",
+        reason: "Simulated Fiber invoice was cancelled.",
+      };
+    }
 
-      const finalStatus =
-        simRow.status === "Success" || simRow.status === "Failed"
-          ? simRow.status
-          : simRow.resolvedStatus;
-
-      if (finalStatus === "Success") {
-        tx.update(simulatedFiberPayments)
-          .set({ status: "Success" })
-          .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
-          .run();
-        return {
-          outcome: "SUCCEEDED",
-          paymentHash: simRow.paymentHash,
-          paymentPreimage: simRow.paymentPreimage,
-          feeShannons: simRow.feeShannons,
-        };
-      }
-
-      // Refund simulated balance if transitioning from Inflight to Failed
-      if (simRow.status === "Inflight") {
-        const balance = BigInt(getSetting(tx, "sim_balance_shannons", "0"));
-        setSetting(
-          tx,
-          "sim_balance_shannons",
-          (balance + BigInt(simRow.amountShannons)).toString(),
-        );
-      }
-
-      tx.update(simulatedFiberPayments)
-        .set({ status: "Failed" })
-        .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
-        .run();
-
+    if (simRow.status === "Failed") {
       return {
         outcome: "FAILED",
         code: "FIBER_PAYMENT_FAILED",
-        reason:
-          simRow.failedError ||
-          "Simulated payment settled as Failed during reconciliation.",
+        reason: simRow.failedError || "Simulated invoice payment failed.",
       };
-    });
+    }
+
+    const invoiceStatus = simRow.status === "Received" ? "Received" : "Open";
+    return {
+      outcome: "PENDING",
+      paymentHash: simRow.paymentHash,
+      invoiceStatus,
+      reason:
+        invoiceStatus === "Received"
+          ? "Simulated payment received — settling."
+          : "Awaiting payment via Fiber Studio (simulated).",
+    };
+  }
+
+  async cancelInvoice(params: {
+    paymentHash: string;
+  }): Promise<{ ok: boolean; reason?: string }> {
+    const simRow = this.db
+      .select()
+      .from(simulatedFiberPayments)
+      .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+      .get();
+
+    if (!simRow) {
+      return { ok: false, reason: "Simulated invoice record not found." };
+    }
+    if (simRow.status === "Paid" || simRow.status === "Success") {
+      return { ok: false, reason: "Simulated invoice is already paid." };
+    }
+    if (simRow.status === "Received") {
+      return {
+        ok: false,
+        reason: "Incoming payment already received and settling — cannot cancel.",
+      };
+    }
+
+    this.db
+      .update(simulatedFiberPayments)
+      .set({ status: "Cancelled", resolvedStatus: "Cancelled" })
+      .where(eq(simulatedFiberPayments.paymentHash, params.paymentHash))
+      .run();
+
+    return { ok: true };
+  }
+
+  markInvoicePaid(paymentHash: string): void {
+    const existing = this.db
+      .select({ paymentHash: simulatedFiberPayments.paymentHash })
+      .from(simulatedFiberPayments)
+      .where(eq(simulatedFiberPayments.paymentHash, paymentHash))
+      .get();
+    if (!existing) {
+      throw new Error(`Simulated invoice ${paymentHash} not found.`);
+    }
+    this.db
+      .update(simulatedFiberPayments)
+      .set({ status: "Paid", resolvedStatus: "Paid" })
+      .where(eq(simulatedFiberPayments.paymentHash, paymentHash))
+      .run();
+  }
+
+  markInvoiceExpired(paymentHash: string): void {
+    const existing = this.db
+      .select({ paymentHash: simulatedFiberPayments.paymentHash })
+      .from(simulatedFiberPayments)
+      .where(eq(simulatedFiberPayments.paymentHash, paymentHash))
+      .get();
+    if (!existing) {
+      throw new Error(`Simulated invoice ${paymentHash} not found.`);
+    }
+    this.db
+      .update(simulatedFiberPayments)
+      .set({ status: "Expired", resolvedStatus: "Expired" })
+      .where(eq(simulatedFiberPayments.paymentHash, paymentHash))
+      .run();
   }
 }
 
 export interface FiberTestnetRailOptions {
-  forwarderRpcUrl: string;
-  carrierRpcUrl?: string | null;
+  carrierRpcUrl: string;
   rpcTimeoutMs?: number;
-  pollIntervalMs?: number;
-  pollTimeoutMs?: number;
 }
 
 export class FiberTestnetPaymentRail implements PaymentRail {
   readonly mode: PaymentMode = "FIBER_TESTNET";
   readonly assetLabel = TESTNET_ASSET_LABEL;
-  private readonly forwarder: FiberRpcClient;
-  private readonly carrier: FiberRpcClient | null;
-  private readonly pollIntervalMs: number;
-  private readonly pollTimeoutMs: number;
+  private readonly carrier: FiberRpcClient;
 
   constructor(private readonly opts: FiberTestnetRailOptions) {
-    this.forwarder = new FiberRpcClient(opts.forwarderRpcUrl, {
+    this.carrier = new FiberRpcClient(opts.carrierRpcUrl.trim(), {
       timeoutMs: opts.rpcTimeoutMs ?? 15_000,
     });
-    this.carrier =
-      opts.carrierRpcUrl && opts.carrierRpcUrl.trim().length > 0
-        ? new FiberRpcClient(opts.carrierRpcUrl.trim(), {
-            timeoutMs: opts.rpcTimeoutMs ?? 15_000,
-          })
-        : null;
-    this.pollIntervalMs = opts.pollIntervalMs ?? 500;
-    this.pollTimeoutMs = opts.pollTimeoutMs ?? 20_000;
   }
 
   private async inspectNode(client: FiberRpcClient): Promise<NodeSummaryDTO> {
@@ -398,6 +305,7 @@ export class FiberTestnetPaymentRail implements PaymentRail {
 
       let readyChannelCount = 0;
       let readyLocalBalanceShannons = 0n;
+      let readyRemoteBalanceShannons = 0n;
       let channelCount = Number(parseHexBigInt(info.channel_count));
       if (verifiedTestnet) {
         try {
@@ -407,6 +315,7 @@ export class FiberTestnetPaymentRail implements PaymentRail {
             if (isChannelReady(ch) && ch.enabled !== false) {
               readyChannelCount += 1;
               readyLocalBalanceShannons += parseHexBigInt(ch.local_balance);
+              readyRemoteBalanceShannons += parseHexBigInt(ch.remote_balance);
             }
           }
         } catch (err) {
@@ -426,7 +335,13 @@ export class FiberTestnetPaymentRail implements PaymentRail {
         readyChannelCount,
         peersCount: Number(parseHexBigInt(info.peers_count)),
         readyLocalBalanceShannons: readyLocalBalanceShannons.toString(),
-        readyLocalBalanceCkb: formatShannonsAsCkb(readyLocalBalanceShannons.toString()),
+        readyLocalBalanceCkb: formatShannonsAsCkb(
+          readyLocalBalanceShannons.toString(),
+        ),
+        readyRemoteBalanceShannons: readyRemoteBalanceShannons.toString(),
+        readyRemoteBalanceCkb: formatShannonsAsCkb(
+          readyRemoteBalanceShannons.toString(),
+        ),
         error: netError,
       };
     } catch (err) {
@@ -443,32 +358,27 @@ export class FiberTestnetPaymentRail implements PaymentRail {
         peersCount: 0,
         readyLocalBalanceShannons: "0",
         readyLocalBalanceCkb: "0",
+        readyRemoteBalanceShannons: "0",
+        readyRemoteBalanceCkb: "0",
         error: err instanceof Error ? err.message : String(err),
       };
     }
   }
 
   async getStatus(): Promise<RailStatusDTO> {
-    const forwarderNode = await this.inspectNode(this.forwarder);
-    const carrierNode = this.carrier ? await this.inspectNode(this.carrier) : null;
-    const healthy =
-      forwarderNode.reachable &&
-      forwarderNode.verifiedTestnet &&
-      (!carrierNode || (carrierNode.reachable && carrierNode.verifiedTestnet));
+    const carrierNode = await this.inspectNode(this.carrier);
+    const healthy = carrierNode.reachable && carrierNode.verifiedTestnet;
 
-    const error = !forwarderNode.reachable
-      ? `Forwarder Fiber node unreachable at ${forwarderNode.rpcUrl}: ${forwarderNode.error}`
-      : !forwarderNode.verifiedTestnet
-        ? forwarderNode.error
-        : carrierNode && (!carrierNode.reachable || !carrierNode.verifiedTestnet)
-          ? `Carrier Fiber node issue at ${carrierNode.rpcUrl}: ${carrierNode.error}`
-          : null;
+    const error = !carrierNode.reachable
+      ? `Carrier Fiber node unreachable at ${carrierNode.rpcUrl}: ${carrierNode.error}`
+      : !carrierNode.verifiedTestnet
+        ? carrierNode.error
+        : null;
 
     return {
       mode: "FIBER_TESTNET",
       healthy,
       assetLabel: this.assetLabel,
-      forwarderNode,
       carrierNode,
       error,
     };
@@ -488,7 +398,10 @@ export class FiberTestnetPaymentRail implements PaymentRail {
     if (err instanceof WrongNetworkError) {
       return { code: "WRONG_NETWORK", reason: err.message };
     }
-    if (err instanceof FiberRpcNetworkError || err instanceof FiberRpcTimeoutError) {
+    if (
+      err instanceof FiberRpcNetworkError ||
+      err instanceof FiberRpcTimeoutError
+    ) {
       return { code: "FIBER_TESTNET_UNAVAILABLE", reason: err.message };
     }
     return {
@@ -497,42 +410,39 @@ export class FiberTestnetPaymentRail implements PaymentRail {
     };
   }
 
-  async prepareInvoice(params: {
+  async createPaymentInvoice(params: {
     amountShannons: bigint;
     providedInvoice?: string | null;
-  }): Promise<PrepareInvoiceResult | PrepareInvoiceFailure> {
+  }): Promise<CreateInvoiceResult | CreateInvoiceFailure> {
     try {
-      const fInfo = await this.forwarder.nodeInfo();
-      assertTestnetNode(fInfo);
+      const cInfo = await this.carrier.nodeInfo();
+      assertTestnetNode(cInfo);
 
-      let invoiceAddress = params.providedInvoice?.trim() || "";
-      if (!invoiceAddress) {
-        if (!this.carrier) {
-          return {
-            ok: false,
-            code: "CARRIER_INVOICE_REQUIRED",
-            reason:
-              "Provide a Fiber testnet (fibt...) invoice from the carrier or configure FIBER_CARRIER_RPC_URL.",
-          };
-        }
-        const cInfo = await this.carrier.nodeInfo();
-        assertTestnetNode(cInfo);
-
-        // Privacy rule: empty description so no commercial info leaks into Fiber invoice data.
-        const created = await this.carrier.newInvoice({
-          amountShannons: params.amountShannons,
-          currency: "Fibt",
-          expirySeconds: 3600,
-        });
-        invoiceAddress = created.invoice_address;
+      const provided = params.providedInvoice?.trim() || "";
+      if (provided) {
+        const parsed = await this.carrier.parseInvoice(provided);
+        const validated = assertTestnetInvoice(parsed, params.amountShannons);
+        return {
+          ok: true,
+          invoiceAddress: provided,
+          paymentHash: validated.paymentHash,
+        };
       }
 
-      const parsed = await this.forwarder.parseInvoice(invoiceAddress);
-      const validated = assertTestnetInvoice(parsed, params.amountShannons);
+      // Privacy rule: empty description so no commercial info leaks into Fiber invoice data.
+      const created = await this.carrier.newInvoice({
+        amountShannons: params.amountShannons,
+        currency: "Fibt",
+        expirySeconds: 3600,
+      });
+      const validated = assertTestnetInvoice(
+        { invoice: created.invoice },
+        params.amountShannons,
+      );
 
       return {
         ok: true,
-        invoiceAddress,
+        invoiceAddress: created.invoice_address,
         paymentHash: validated.paymentHash,
       };
     } catch (err) {
@@ -541,198 +451,72 @@ export class FiberTestnetPaymentRail implements PaymentRail {
     }
   }
 
-  async checkLiquidity(params: {
-    amountShannons: bigint;
-    invoiceAddress: string;
-  }): Promise<LiquidityCheckResult> {
+  async checkInvoiceStatus(params: {
+    paymentHash: string;
+  }): Promise<InvoiceCheckResult> {
     try {
-      const info = await this.forwarder.nodeInfo();
+      const info = await this.carrier.nodeInfo();
       assertTestnetNode(info);
-
-      const { channels } = await this.forwarder.listChannels({
-        include_closed: false,
-      });
-      const readyChannels = channels.filter(
-        (ch) => isChannelReady(ch) && ch.enabled !== false,
-      );
-      const totalReadyLocal = readyChannels.reduce(
-        (sum, ch) => sum + parseHexBigInt(ch.local_balance),
-        0n,
-      );
-
-      if (readyChannels.length === 0 || totalReadyLocal < params.amountShannons) {
+      const res = await this.carrier.getInvoice(params.paymentHash);
+      if (res.status === "Paid") {
         return {
-          ok: false,
-          availableShannons: totalReadyLocal,
-          code: "INSUFFICIENT_FUNDS",
-          reason: `Insufficient Fiber testnet channel liquidity: need ${formatShannonsAsCkb(params.amountShannons.toString())} Test CKB, have ${formatShannonsAsCkb(totalReadyLocal.toString())} Test CKB across ${readyChannels.length} ready channel(s).`,
+          outcome: "PAID",
+          paymentHash: params.paymentHash,
+          paymentPreimage: null,
+          feeShannons: null,
         };
       }
-
-      // Optional dry_run route check via Fiber RPC to verify path & liquidity before dispatch
-      try {
-        await this.forwarder.sendPayment({
-          invoice: params.invoiceAddress,
-          dryRun: true,
-        });
-      } catch (err) {
-        if (err instanceof FiberRpcError) {
-          const msg = err.message;
-          if (/insufficient|balance|path|route|liquidity/i.test(msg)) {
-            return {
-              ok: false,
-              availableShannons: totalReadyLocal,
-              code: "INSUFFICIENT_FUNDS",
-              reason: `Fiber dry-run could not route payment: ${msg}`,
-            };
-          }
-          return {
-            ok: false,
-            availableShannons: totalReadyLocal,
-            code: "FIBER_TESTNET_UNAVAILABLE",
-            reason: `Fiber dry-run failed: ${msg}`,
-          };
-        }
-        throw err;
+      if (res.status === "Expired") {
+        return {
+          outcome: "FAILED",
+          code: "INVOICE_EXPIRED",
+          reason: "Fiber testnet invoice expired before payment was completed.",
+        };
       }
-
+      if (res.status === "Cancelled") {
+        return {
+          outcome: "FAILED",
+          code: "INVOICE_CANCELLED",
+          reason: "Fiber testnet invoice was cancelled.",
+        };
+      }
+      if (res.status === "Received") {
+        return {
+          outcome: "PENDING",
+          paymentHash: params.paymentHash,
+          invoiceStatus: "Received",
+          reason:
+            "Incoming payment received by carrier node — waiting for settlement.",
+        };
+      }
       return {
-        ok: true,
-        availableShannons: totalReadyLocal,
+        outcome: "PENDING",
+        paymentHash: params.paymentHash,
+        invoiceStatus: "Open",
+        reason: "Invoice is open — awaiting payment via Fiber Studio.",
       };
     } catch (err) {
-      const mapped = this.mapError(err);
+      return {
+        outcome: "PENDING",
+        paymentHash: params.paymentHash,
+        invoiceStatus: "Unknown",
+        reason: `Could not reach carrier Fiber node to check invoice status: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  async cancelInvoice(params: {
+    paymentHash: string;
+  }): Promise<{ ok: boolean; reason?: string }> {
+    try {
+      const info = await this.carrier.nodeInfo();
+      assertTestnetNode(info);
+      await this.carrier.cancelInvoice(params.paymentHash);
+      return { ok: true };
+    } catch (err) {
       return {
         ok: false,
-        availableShannons: 0n,
-        code:
-          mapped.code === "INVALID_INVOICE"
-            ? "FIBER_TESTNET_UNAVAILABLE"
-            : mapped.code,
-        reason: mapped.reason,
-      };
-    }
-  }
-
-  async executePayment(params: {
-    invoiceAddress: string;
-    paymentHash: string;
-    amountShannons: bigint;
-  }): Promise<PaymentExecutionResult> {
-    let initial;
-    try {
-      initial = await this.forwarder.sendPayment({
-        invoice: params.invoiceAddress,
-        timeoutSeconds: 30,
-      });
-    } catch (err) {
-      if (err instanceof FiberRpcTimeoutError || err instanceof FiberRpcNetworkError) {
-        return {
-          outcome: "UNCERTAIN",
-          paymentHash: params.paymentHash,
-          reason: `Uncertain Fiber RPC outcome after send_payment dispatch (${err.message}). Do NOT retry blindly — reconcile via get_payment first.`,
-        };
-      }
-      if (err instanceof FiberRpcError) {
-        return {
-          outcome: "FAILED",
-          code: "FIBER_PAYMENT_FAILED",
-          reason: err.message,
-        };
-      }
-      return {
-        outcome: "UNCERTAIN",
-        paymentHash: params.paymentHash,
-        reason: `Unexpected error during send_payment: ${err instanceof Error ? err.message : String(err)}`,
-      };
-    }
-
-    if (initial.status === "Success") {
-      return {
-        outcome: "SUCCEEDED",
-        paymentHash: initial.payment_hash,
-        paymentPreimage: initial.payment_preimage ?? "",
-        feeShannons: parseHexBigInt(initial.fee).toString(),
-      };
-    }
-    if (initial.status === "Failed") {
-      return {
-        outcome: "FAILED",
-        code: "FIBER_PAYMENT_FAILED",
-        reason: initial.failed_error || "Fiber testnet payment failed.",
-      };
-    }
-
-    const deadline = Date.now() + this.pollTimeoutMs;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
-      try {
-        const res = await this.forwarder.getPayment(params.paymentHash);
-        if (res.status === "Success") {
-          return {
-            outcome: "SUCCEEDED",
-            paymentHash: res.payment_hash,
-            paymentPreimage: res.payment_preimage ?? "",
-            feeShannons: parseHexBigInt(res.fee).toString(),
-          };
-        }
-        if (res.status === "Failed") {
-          return {
-            outcome: "FAILED",
-            code: "FIBER_PAYMENT_FAILED",
-            reason: res.failed_error || "Fiber testnet payment failed.",
-          };
-        }
-      } catch (err) {
-        if (err instanceof FiberRpcTimeoutError || err instanceof FiberRpcNetworkError) {
-          return {
-            outcome: "UNCERTAIN",
-            paymentHash: params.paymentHash,
-            reason: `Lost contact with Fiber node while polling payment status (${err.message}). Reconcile before retrying.`,
-          };
-        }
-      }
-    }
-
-    return {
-      outcome: "UNCERTAIN",
-      paymentHash: params.paymentHash,
-      reason: `Payment remained Inflight past ${this.pollTimeoutMs}ms polling window. Reconcile via get_payment before taking further action.`,
-    };
-  }
-
-  async reconcilePayment(params: {
-    paymentHash: string;
-  }): Promise<PaymentReconcileResult> {
-    try {
-      const info = await this.forwarder.nodeInfo();
-      assertTestnetNode(info);
-      const res = await this.forwarder.getPayment(params.paymentHash);
-      if (res.status === "Success") {
-        return {
-          outcome: "SUCCEEDED",
-          paymentHash: res.payment_hash,
-          paymentPreimage: res.payment_preimage ?? "",
-          feeShannons: parseHexBigInt(res.fee).toString(),
-        };
-      }
-      if (res.status === "Failed") {
-        return {
-          outcome: "FAILED",
-          code: "FIBER_PAYMENT_FAILED",
-          reason: res.failed_error || "Fiber node confirmed payment Failed.",
-        };
-      }
-      return {
-        outcome: "UNCERTAIN",
-        paymentHash: params.paymentHash,
-        reason: `Fiber node still reports payment status '${res.status}'. Try reconciling again shortly.`,
-      };
-    } catch (err) {
-      return {
-        outcome: "UNCERTAIN",
-        paymentHash: params.paymentHash,
-        reason: `Could not reconcile payment against Fiber testnet node: ${err instanceof Error ? err.message : String(err)}`,
+        reason: err instanceof Error ? err.message : String(err),
       };
     }
   }

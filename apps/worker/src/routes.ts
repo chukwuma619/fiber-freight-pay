@@ -60,28 +60,6 @@ export function createApiRouter(
     return c.json(await getConfigWithWorker());
   });
 
-  api.post("/sim/topup", async (c) => {
-    const body = await readJsonBody(c);
-    const amountCkb = Number(body.amountCkb ?? 50);
-    service.topUpSimulatedBalance(amountCkb);
-    return c.json(await getConfigWithWorker());
-  });
-
-  api.post("/sim/balance", async (c) => {
-    const body = await readJsonBody(c);
-    const balanceCkb = Number(body.balanceCkb);
-    service.setSimulatedBalanceCkb(balanceCkb);
-    return c.json(await getConfigWithWorker());
-  });
-
-  api.post("/sim/timeout", async (c) => {
-    const body = await readJsonBody(c);
-    const enabled = Boolean(body.enabled);
-    const outcome = body.outcome === "Failed" ? "Failed" : "Success";
-    service.setSimulatedTimeout(enabled, outcome);
-    return c.json(await getConfigWithWorker());
-  });
-
   api.get("/shipments", (c) => {
     return c.json({ shipments: service.listShipments() });
   });
@@ -195,13 +173,11 @@ export function createApiRouter(
       ? 200
       : result.code === "DUPLICATE_PAYMENT_PREVENTED"
         ? 409
-        : result.code === "UNCERTAIN"
-          ? 202
-          : result.code === "FIBER_TESTNET_UNAVAILABLE" ||
-              result.code === "MAINNET_FORBIDDEN" ||
-              result.code === "WRONG_NETWORK"
-            ? 503
-            : 422;
+        : result.code === "FIBER_TESTNET_UNAVAILABLE" ||
+            result.code === "MAINNET_FORBIDDEN" ||
+            result.code === "WRONG_NETWORK"
+          ? 503
+          : 422;
     return c.json(result, status);
   });
 
@@ -212,6 +188,28 @@ export function createApiRouter(
     const result = await service.reconcilePayment(
       String(c.req.param("id")),
       paymentId,
+      actor,
+    );
+    return c.json(result);
+  });
+
+  api.post("/shipments/:id/cancel-invoice", async (c) => {
+    const body = await readJsonBody(c);
+    const paymentId = body.paymentId ? String(body.paymentId) : undefined;
+    const actor = body.actor ? String(body.actor) : "operations";
+    const result = await service.cancelInvoice(
+      String(c.req.param("id")),
+      paymentId,
+      actor,
+    );
+    return c.json(result);
+  });
+
+  api.post("/shipments/:id/sim-pay", async (c) => {
+    const body = await readJsonBody(c);
+    const actor = body.actor ? String(body.actor) : "fiber-studio-sim";
+    const result = await service.simulateExternalPayment(
+      String(c.req.param("id")),
       actor,
     );
     return c.json(result);

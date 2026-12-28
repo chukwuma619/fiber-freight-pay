@@ -61,6 +61,9 @@ export function shipmentToCsvRow(s: ShipmentDTO): string {
     reconciliationNote = p.reconciledAt
       ? `Reconciled as settled at ${p.reconciledAt} (${p.mode})`
       : `Settled (${p.mode})`;
+  } else if (p?.status === "AWAITING_PAYMENT") {
+    reconciliationNote =
+      "Fiber invoice issued — awaiting payment via Fiber Studio";
   } else if (p?.status === "UNCERTAIN") {
     reconciliationNote = p.failureReason || "Uncertain payment timeout — reconcile before retrying";
   } else if (p?.status === "FAILED") {

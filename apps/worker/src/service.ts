@@ -33,15 +33,23 @@ import {
   deliveryProofs,
   payments,
   shipments,
+  simulatedFiberPayments,
   type PaymentRow,
 } from "./schema.js";
 
 export { evaluateInvoiceMatch, type InvoiceMatchEvaluation };
 
 export interface FreightServiceConfig {
-  forwarderRpcUrl: string;
-  carrierRpcUrl: string | null;
+  carrierRpcUrl: string;
 }
+
+const ACTIVE_PAYMENT_STATUSES = [
+  "RESERVED",
+  "AWAITING_PAYMENT",
+  "IN_FLIGHT",
+  "UNCERTAIN",
+  "SUCCEEDED",
+] as const;
 
 export class FreightPaymentService {
   constructor(
@@ -77,40 +85,8 @@ export class FreightPaymentService {
       paymentMode: mode,
       eurToTestCkbRate: this.getEurToTestCkbRate(),
       railStatus,
-      forwarderRpcUrl: this.config.forwarderRpcUrl,
       carrierRpcUrl: this.config.carrierRpcUrl,
     };
-  }
-
-  topUpSimulatedBalance(addCkb: number): string {
-    if (!Number.isFinite(addCkb) || addCkb <= 0) {
-      throw new Error("Top-up amount must be a positive number.");
-    }
-    const addShannons = BigInt(Math.round(addCkb * 100_000_000));
-    return withImmediateTransaction(this.db, (tx) => {
-      const current = BigInt(getSetting(tx, "sim_balance_shannons", "0"));
-      const next = current + addShannons;
-      setSetting(tx, "sim_balance_shannons", next.toString());
-      return next.toString();
-    });
-  }
-
-  setSimulatedBalanceCkb(ckbAmount: number): string {
-    if (!Number.isFinite(ckbAmount) || ckbAmount < 0) {
-      throw new Error("Balance must be zero or positive.");
-    }
-    const shannons = BigInt(Math.round(ckbAmount * 100_000_000));
-    setSetting(this.db, "sim_balance_shannons", shannons.toString());
-    return shannons.toString();
-  }
-
-  setSimulatedTimeout(enabled: boolean, outcome: "Success" | "Failed" = "Success"): void {
-    setSetting(this.db, "sim_timeout_next", enabled ? "1" : "0");
-    setSetting(
-      this.db,
-      "sim_timeout_outcome",
-      outcome === "Failed" ? "Failed" : "Success",
-    );
   }
 
   createShipment(input: CreateShipmentInput, actor = "operations"): ShipmentDTO {
@@ -284,6 +260,11 @@ export class FreightPaymentService {
         blockingReasons.push("Invoice not yet approved");
       }
     }
+    if (latestPayment?.status === "AWAITING_PAYMENT") {
+      blockingReasons.push(
+        "Fiber invoice issued — awaiting payment via Fiber Studio",
+      );
+    }
     if (latestPayment?.status === "UNCERTAIN") {
       blockingReasons.push(
         "Previous payment outcome is uncertain — reconcile before retrying",
@@ -325,12 +306,7 @@ export class FreightPaymentService {
       .where(
         and(
           eq(payments.shipmentId, shipmentId),
-          inArray(payments.status, [
-            "RESERVED",
-            "IN_FLIGHT",
-            "UNCERTAIN",
-            "SUCCEEDED",
-          ]),
+          inArray(payments.status, [...ACTIVE_PAYMENT_STATUSES]),
         ),
       )
       .get();
@@ -710,8 +686,9 @@ export class FreightPaymentService {
   /**
    * Atomically validates all payout gates, reserves the sole active payment slot in SQLite
    * (enforced by BOTH BEGIN IMMEDIATE and partial unique index idx_one_active_payment_per_shipment),
-   * persists IN_FLIGHT + payment_hash BEFORE calling the payment rail, and never falls back
-   * from FIBER_TESTNET to SIMULATED.
+   * requests a zero-metadata testnet Fiber invoice from the carrier node, and transitions the
+   * shipment to AWAITING_PAYMENT so the payer can scan/pay it in Fiber Studio.
+   * Never falls back from FIBER_TESTNET to SIMULATED.
    */
   async triggerPayment(
     shipmentId: string,
@@ -748,12 +725,7 @@ export class FreightPaymentService {
         .where(
           and(
             eq(payments.shipmentId, shipmentId),
-            inArray(payments.status, [
-              "RESERVED",
-              "IN_FLIGHT",
-              "UNCERTAIN",
-              "SUCCEEDED",
-            ]),
+            inArray(payments.status, [...ACTIVE_PAYMENT_STATUSES]),
           ),
         )
         .orderBy(desc(payments.createdAt))
@@ -924,8 +896,8 @@ export class FreightPaymentService {
       };
     };
 
-    // Phase B1: Prepare / verify testnet Fiber invoice (NO commercial details sent)
-    const prepared = await activeRail.prepareInvoice({
+    // Phase B: Create / verify zero-metadata testnet Fiber invoice on the carrier node
+    const prepared = await activeRail.createPaymentInvoice({
       amountShannons: reserve.amountShannons,
       providedInvoice: reserve.providedInvoice,
     });
@@ -933,118 +905,87 @@ export class FreightPaymentService {
       return markFailed(prepared.code, prepared.reason);
     }
 
-    // Phase B2: Liquidity / funds check
-    const liquidity = await activeRail.checkLiquidity({
-      amountShannons: reserve.amountShannons,
-      invoiceAddress: prepared.invoiceAddress,
-    });
-    if (!liquidity.ok) {
-      return markFailed(
-        liquidity.code ?? "INSUFFICIENT_FUNDS",
-        liquidity.reason ?? "Insufficient funds or channel liquidity.",
-      );
-    }
-
-    // Phase B3: Persist IN_FLIGHT + payment_hash BEFORE dispatching!
-    const inFlightAt = new Date().toISOString();
+    const issuedAt = new Date().toISOString();
     withImmediateTransaction(this.db, (tx) => {
       tx.update(payments)
         .set({
-          status: "IN_FLIGHT",
+          status: "AWAITING_PAYMENT",
           fiberPaymentHash: prepared.paymentHash,
           fiberInvoiceAddress: prepared.invoiceAddress,
-          updatedAt: inFlightAt,
+          failureCode: null,
+          failureReason: null,
+          updatedAt: issuedAt,
         })
         .where(eq(payments.id, reserve.paymentId))
         .run();
+      tx.update(shipments)
+        .set({ status: "AWAITING_PAYMENT", updatedAt: issuedAt })
+        .where(eq(shipments.id, shipmentId))
+        .run();
+      appendAuditEvent(
+        tx,
+        shipmentId,
+        "PAYMENT_INVOICE_ISSUED",
+        actor,
+        `Issued Fiber invoice for ${formatShannonsAsCkb(reserve.amountShannons.toString())} Test CKB (${reserve.mode}) — awaiting payment via Fiber Studio.`,
+        {
+          paymentId: reserve.paymentId,
+          mode: reserve.mode,
+          paymentHash: prepared.paymentHash,
+        },
+      );
     });
 
-    // Phase B4: Execute payment
-    const exec = await activeRail.executePayment({
-      invoiceAddress: prepared.invoiceAddress,
-      paymentHash: prepared.paymentHash,
-      amountShannons: reserve.amountShannons,
+    const updated = this.getShipment(shipmentId)!;
+    return {
+      ok: true,
+      code: "AWAITING_PAYMENT",
+      message:
+        "Fiber invoice ready. Scan the QR code or copy the invoice in Fiber Studio to pay.",
+      payment: updated.latestPayment ?? undefined,
+      shipment: updated,
+    };
+  }
+
+  private settlePaymentInDb(params: {
+    shipmentId: string;
+    paymentId: string;
+    paymentHash: string;
+    paymentPreimage: string | null;
+    feeShannons: string | null;
+    existingSettledAt: string | null;
+    actor: string;
+    summary: string;
+    now: string;
+  }): ShipmentDTO {
+    withImmediateTransaction(this.db, (tx) => {
+      tx.update(payments)
+        .set({
+          status: "SUCCEEDED",
+          fiberPaymentPreimage: params.paymentPreimage,
+          fiberFeeShannons: params.feeShannons,
+          failureCode: null,
+          failureReason: null,
+          settledAt: params.existingSettledAt ?? params.now,
+          reconciledAt: params.now,
+          updatedAt: params.now,
+        })
+        .where(eq(payments.id, params.paymentId))
+        .run();
+      tx.update(shipments)
+        .set({ status: "PAID", updatedAt: params.now })
+        .where(eq(shipments.id, params.shipmentId))
+        .run();
+      appendAuditEvent(
+        tx,
+        params.shipmentId,
+        "PAYMENT_SETTLED",
+        params.actor,
+        params.summary,
+        { paymentId: params.paymentId, paymentHash: params.paymentHash },
+      );
     });
-
-    const finishedAt = new Date().toISOString();
-    if (exec.outcome === "SUCCEEDED") {
-      withImmediateTransaction(this.db, (tx) => {
-        tx.update(payments)
-          .set({
-            status: "SUCCEEDED",
-            fiberPaymentHash: exec.paymentHash,
-            fiberPaymentPreimage: exec.paymentPreimage,
-            fiberFeeShannons: exec.feeShannons,
-            failureCode: null,
-            failureReason: null,
-            settledAt: finishedAt,
-            updatedAt: finishedAt,
-          })
-          .where(eq(payments.id, reserve.paymentId))
-          .run();
-        tx.update(shipments)
-          .set({ status: "PAID", updatedAt: finishedAt })
-          .where(eq(shipments.id, shipmentId))
-          .run();
-        appendAuditEvent(
-          tx,
-          shipmentId,
-          "PAYMENT_SUCCEEDED",
-          actor,
-          `Payment ${reserve.paymentId} settled via ${reserve.mode} (${formatShannonsAsCkb(reserve.amountShannons.toString())} Test CKB, fee ${exec.feeShannons} shannons).`,
-          {
-            paymentId: reserve.paymentId,
-            mode: reserve.mode,
-            paymentHash: exec.paymentHash,
-            feeShannons: exec.feeShannons,
-          },
-        );
-      });
-      const updated = this.getShipment(shipmentId)!;
-      return {
-        ok: true,
-        code: "PAID",
-        message: `Payment settled via ${reserve.mode}.`,
-        payment: updated.latestPayment ?? undefined,
-        shipment: updated,
-      };
-    }
-
-    if (exec.outcome === "UNCERTAIN") {
-      withImmediateTransaction(this.db, (tx) => {
-        tx.update(payments)
-          .set({
-            status: "UNCERTAIN",
-            failureCode: "TIMEOUT_UNCERTAIN",
-            failureReason: exec.reason,
-            updatedAt: finishedAt,
-          })
-          .where(eq(payments.id, reserve.paymentId))
-          .run();
-        tx.update(shipments)
-          .set({ status: "PAYMENT_UNCERTAIN", updatedAt: finishedAt })
-          .where(eq(shipments.id, shipmentId))
-          .run();
-        appendAuditEvent(
-          tx,
-          shipmentId,
-          "PAYMENT_UNCERTAIN",
-          actor,
-          exec.reason,
-          { paymentId: reserve.paymentId, paymentHash: exec.paymentHash },
-        );
-      });
-      const updated = this.getShipment(shipmentId)!;
-      return {
-        ok: false,
-        code: "UNCERTAIN",
-        message: exec.reason,
-        payment: updated.latestPayment ?? undefined,
-        shipment: updated,
-      };
-    }
-
-    return markFailed(exec.code, exec.reason);
+    return this.getShipment(params.shipmentId)!;
   }
 
   async reconcilePayment(
@@ -1082,54 +1023,41 @@ export class FreightPaymentService {
         shipment: this.getShipment(shipmentId)!,
       };
     }
-    if (dto.status !== "UNCERTAIN" && dto.status !== "IN_FLIGHT") {
+    if (
+      dto.status !== "AWAITING_PAYMENT" &&
+      dto.status !== "UNCERTAIN" &&
+      dto.status !== "IN_FLIGHT"
+    ) {
       throw new Error(
-        `Only UNCERTAIN or IN_FLIGHT payments can be reconciled (current: ${dto.status}).`,
+        `Only AWAITING_PAYMENT, UNCERTAIN, or IN_FLIGHT payments can be checked (current: ${dto.status}).`,
       );
     }
     if (!dto.fiberPaymentHash) {
-      throw new Error(`Payment ${dto.id} has no payment hash to reconcile.`);
+      throw new Error(`Payment ${dto.id} has no payment hash to check.`);
     }
 
     const rail = this.rails[dto.mode];
-    const outcome = await rail.reconcilePayment({
+    const outcome = await rail.checkInvoiceStatus({
       paymentHash: dto.fiberPaymentHash,
     });
     const now = new Date().toISOString();
 
-    if (outcome.outcome === "SUCCEEDED") {
-      withImmediateTransaction(this.db, (tx) => {
-        tx.update(payments)
-          .set({
-            status: "SUCCEEDED",
-            fiberPaymentPreimage: outcome.paymentPreimage,
-            fiberFeeShannons: outcome.feeShannons,
-            failureCode: null,
-            failureReason: null,
-            settledAt: dto.settledAt ?? now,
-            reconciledAt: now,
-            updatedAt: now,
-          })
-          .where(eq(payments.id, dto.id))
-          .run();
-        tx.update(shipments)
-          .set({ status: "PAID", updatedAt: now })
-          .where(eq(shipments.id, shipmentId))
-          .run();
-        appendAuditEvent(
-          tx,
-          shipmentId,
-          "PAYMENT_RECONCILED_PAID",
-          actor,
-          `Reconciled payment ${dto.id} as SUCCEEDED (no duplicate payment sent).`,
-          { paymentId: dto.id, paymentHash: dto.fiberPaymentHash },
-        );
+    if (outcome.outcome === "PAID") {
+      const updated = this.settlePaymentInDb({
+        shipmentId,
+        paymentId: dto.id,
+        paymentHash: dto.fiberPaymentHash,
+        paymentPreimage: outcome.paymentPreimage,
+        feeShannons: outcome.feeShannons,
+        existingSettledAt: dto.settledAt,
+        actor,
+        summary: `Carrier node confirmed invoice ${dto.id} was PAID via Fiber Studio.`,
+        now,
       });
-      const updated = this.getShipment(shipmentId)!;
       return {
         ok: true,
         code: "PAID",
-        message: `Reconciled payment ${dto.id} as settled (no second payment was sent).`,
+        message: `Invoice ${dto.id} paid and settled.`,
         payment: updated.latestPayment ?? undefined,
         shipment: updated,
       };
@@ -1154,40 +1082,199 @@ export class FreightPaymentService {
         appendAuditEvent(
           tx,
           shipmentId,
-          "PAYMENT_RECONCILED_FAILED",
+          "PAYMENT_INVOICE_CLOSED",
           actor,
-          `Reconciled payment ${dto.id} as FAILED: ${outcome.reason}. Safe to retry now.`,
-          { paymentId: dto.id, paymentHash: dto.fiberPaymentHash },
+          `Invoice ${dto.id} closed without settlement (${outcome.code}): ${outcome.reason}`,
+          { paymentId: dto.id, paymentHash: dto.fiberPaymentHash, code: outcome.code },
         );
       });
       const updated = this.getShipment(shipmentId)!;
       return {
         ok: false,
-        code: "FIBER_PAYMENT_FAILED",
-        message: `Reconciled payment ${dto.id} as FAILED: ${outcome.reason}. Safe to retry.`,
+        code: outcome.code,
+        message: `${outcome.reason} You can generate a new invoice.`,
         payment: updated.latestPayment ?? undefined,
         shipment: updated,
       };
     }
 
-    if (actor !== "worker-reconciler") {
+    if (actor !== "worker-reconciler" && actor !== "ui-poller") {
       appendAuditEvent(
         this.db,
         shipmentId,
-        "PAYMENT_RECONCILE_STILL_UNCERTAIN",
+        "PAYMENT_AWAITING_CHECK",
         actor,
         outcome.reason,
-        { paymentId: dto.id, paymentHash: dto.fiberPaymentHash },
+        {
+          paymentId: dto.id,
+          paymentHash: dto.fiberPaymentHash,
+          invoiceStatus: outcome.invoiceStatus,
+        },
       );
     }
     const updated = this.getShipment(shipmentId)!;
     return {
       ok: false,
-      code: "UNCERTAIN",
+      code: "AWAITING_PAYMENT",
       message: outcome.reason,
       payment: updated.latestPayment ?? undefined,
       shipment: updated,
     };
+  }
+
+  async cancelInvoice(
+    shipmentId: string,
+    paymentId?: string,
+    actor = "operations",
+  ): Promise<PaymentAttemptResult> {
+    const row = paymentId
+      ? this.db
+          .select()
+          .from(payments)
+          .where(
+            and(eq(payments.id, paymentId), eq(payments.shipmentId, shipmentId)),
+          )
+          .get()
+      : this.db
+          .select()
+          .from(payments)
+          .where(eq(payments.shipmentId, shipmentId))
+          .orderBy(desc(payments.createdAt))
+          .limit(1)
+          .get();
+
+    if (!row || row.status !== "AWAITING_PAYMENT") {
+      throw new Error(
+        `No active AWAITING_PAYMENT invoice found for shipment ${shipmentId}.`,
+      );
+    }
+
+    const dto = mapPaymentRow(row);
+    if (!dto.fiberPaymentHash) {
+      throw new Error(`Payment ${dto.id} has no payment hash to cancel.`);
+    }
+
+    const rail = this.rails[dto.mode];
+    const check = await rail.checkInvoiceStatus({
+      paymentHash: dto.fiberPaymentHash,
+    });
+    const now = new Date().toISOString();
+
+    if (check.outcome === "PAID") {
+      const updated = this.settlePaymentInDb({
+        shipmentId,
+        paymentId: dto.id,
+        paymentHash: dto.fiberPaymentHash,
+        paymentPreimage: check.paymentPreimage,
+        feeShannons: check.feeShannons,
+        existingSettledAt: dto.settledAt,
+        actor,
+        summary: `Invoice ${dto.id} was already paid before cancellation — marked as settled.`,
+        now,
+      });
+      return {
+        ok: true,
+        code: "PAID",
+        message: "Invoice was already paid before cancellation — marked as settled.",
+        payment: updated.latestPayment ?? undefined,
+        shipment: updated,
+      };
+    }
+
+    if (check.outcome === "PENDING" && check.invoiceStatus === "Received") {
+      throw new Error(
+        "Incoming payment already received and settling — cannot cancel.",
+      );
+    }
+
+    if (check.outcome === "PENDING") {
+      const cancelRes = await rail.cancelInvoice({
+        paymentHash: dto.fiberPaymentHash,
+      });
+      if (!cancelRes.ok) {
+        throw new Error(
+          cancelRes.reason || "Could not cancel invoice on carrier Fiber node.",
+        );
+      }
+    }
+
+    withImmediateTransaction(this.db, (tx) => {
+      const pod = tx
+        .select({ id: deliveryProofs.id })
+        .from(deliveryProofs)
+        .where(eq(deliveryProofs.shipmentId, shipmentId))
+        .get();
+      const nextStatus: ShipmentStatus = pod ? "DELIVERED" : "REGISTERED";
+
+      tx.update(payments)
+        .set({
+          status: "FAILED",
+          failureCode: "INVOICE_CANCELLED",
+          failureReason: "Invoice cancelled before payment.",
+          reconciledAt: now,
+          updatedAt: now,
+        })
+        .where(eq(payments.id, dto.id))
+        .run();
+      tx.update(shipments)
+        .set({ status: nextStatus, updatedAt: now })
+        .where(eq(shipments.id, shipmentId))
+        .run();
+      appendAuditEvent(
+        tx,
+        shipmentId,
+        "PAYMENT_INVOICE_CANCELLED",
+        actor,
+        `Cancelled unpaid Fiber invoice ${dto.id}.`,
+        { paymentId: dto.id, paymentHash: dto.fiberPaymentHash },
+      );
+    });
+
+    const updated = this.getShipment(shipmentId)!;
+    return {
+      ok: true,
+      code: "INVOICE_CANCELLED",
+      message:
+        "Unpaid Fiber invoice cancelled. You can edit details or generate a new invoice.",
+      payment: updated.latestPayment ?? undefined,
+      shipment: updated,
+    };
+  }
+
+  async simulateExternalPayment(
+    shipmentId: string,
+    actor = "fiber-studio-sim",
+  ): Promise<PaymentAttemptResult> {
+    const shipment = this.getShipment(shipmentId);
+    if (!shipment) {
+      throw new Error(`Shipment ${shipmentId} not found.`);
+    }
+    const latest = shipment.latestPayment;
+    if (!latest || latest.status !== "AWAITING_PAYMENT") {
+      throw new Error("No AWAITING_PAYMENT invoice found to simulate payment.");
+    }
+    if (latest.mode !== "SIMULATED") {
+      throw new Error(
+        "Simulated payment is only available when the order invoice was issued in SIMULATED mode.",
+      );
+    }
+    if (!latest.fiberPaymentHash) {
+      throw new Error(`Payment ${latest.id} has no payment hash.`);
+    }
+
+    const updatedRow = this.db
+      .update(simulatedFiberPayments)
+      .set({ status: "Paid", resolvedStatus: "Paid" })
+      .where(eq(simulatedFiberPayments.paymentHash, latest.fiberPaymentHash))
+      .run();
+
+    if (updatedRow.changes === 0) {
+      throw new Error(
+        `Simulated invoice ${latest.fiberPaymentHash} not found in local store.`,
+      );
+    }
+
+    return this.reconcilePayment(shipmentId, latest.id, actor);
   }
 }
 

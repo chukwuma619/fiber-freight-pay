@@ -14,6 +14,7 @@ export type ShipmentStatus =
   | "REGISTERED"
   | "DELIVERED"
   | "DISPUTED"
+  | "AWAITING_PAYMENT"
   | "PAYMENT_UNCERTAIN"
   | "PAYMENT_FAILED"
   | "PAID";
@@ -22,6 +23,7 @@ export type InvoiceMatchStatus = "MATCHED" | "MISMATCHED";
 
 export type PaymentStatus =
   | "RESERVED"
+  | "AWAITING_PAYMENT"
   | "IN_FLIGHT"
   | "UNCERTAIN"
   | "SUCCEEDED"
@@ -129,6 +131,8 @@ export interface NodeSummaryDTO {
   peersCount: number;
   readyLocalBalanceShannons: string;
   readyLocalBalanceCkb: string;
+  readyRemoteBalanceShannons: string;
+  readyRemoteBalanceCkb: string;
   error: string | null;
 }
 
@@ -136,11 +140,6 @@ export interface RailStatusDTO {
   mode: PaymentMode;
   healthy: boolean;
   assetLabel: string;
-  simulatedBalanceShannons?: string;
-  simulatedBalanceCkb?: string;
-  simulatedTimeoutNext?: boolean;
-  simulatedTimeoutOutcome?: "Success" | "Failed";
-  forwarderNode?: NodeSummaryDTO;
   carrierNode?: NodeSummaryDTO | null;
   error?: string | null;
 }
@@ -159,8 +158,7 @@ export interface AppConfigDTO {
   paymentMode: PaymentMode;
   eurToTestCkbRate: string;
   railStatus: RailStatusDTO;
-  forwarderRpcUrl: string;
-  carrierRpcUrl: string | null;
+  carrierRpcUrl: string;
   worker?: WorkerStatusDTO;
 }
 
@@ -168,6 +166,9 @@ export interface PaymentAttemptResult {
   ok: boolean;
   code:
     | "PAID"
+    | "AWAITING_PAYMENT"
+    | "INVOICE_EXPIRED"
+    | "INVOICE_CANCELLED"
     | "UNCERTAIN"
     | "DUPLICATE_PAYMENT_PREVENTED"
     | "BLOCKED_DISPUTED"
@@ -175,11 +176,9 @@ export interface PaymentAttemptResult {
     | "BLOCKED_MISSING_INVOICE"
     | "BLOCKED_INVOICE_MISMATCH"
     | "BLOCKED_INVOICE_UNAPPROVED"
-    | "INSUFFICIENT_FUNDS"
     | "MAINNET_FORBIDDEN"
     | "WRONG_NETWORK"
     | "FIBER_TESTNET_UNAVAILABLE"
-    | "CARRIER_INVOICE_REQUIRED"
     | "INVALID_INVOICE"
     | "FIBER_PAYMENT_FAILED";
   message: string;

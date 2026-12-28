@@ -97,7 +97,7 @@ export const payments = sqliteTable(
     uniqueIndex("idx_one_active_payment_per_shipment")
       .on(table.shipmentId)
       .where(
-        sql`${table.status} IN ('RESERVED', 'IN_FLIGHT', 'UNCERTAIN', 'SUCCEEDED')`,
+        sql`${table.status} IN ('RESERVED', 'AWAITING_PAYMENT', 'IN_FLIGHT', 'UNCERTAIN', 'SUCCEEDED')`,
       ),
   ],
 );

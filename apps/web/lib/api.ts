@@ -127,13 +127,43 @@ export async function triggerPayment(
 export async function reconcilePayment(
   shipmentId: string,
   paymentId?: string,
+  actor?: string,
 ): Promise<PaymentAttemptResult> {
   const res = await fetch(
     `/api/shipments/${encodeURIComponent(shipmentId)}/reconcile`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paymentId }),
+      body: JSON.stringify({ paymentId, actor }),
+    },
+  );
+  return parseJson<PaymentAttemptResult>(res);
+}
+
+export async function cancelInvoice(
+  shipmentId: string,
+  paymentId?: string,
+): Promise<PaymentAttemptResult> {
+  const res = await fetch(
+    `/api/shipments/${encodeURIComponent(shipmentId)}/cancel-invoice`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paymentId, actor: "operations" }),
+    },
+  );
+  return parseJson<PaymentAttemptResult>(res);
+}
+
+export async function simulatePayInvoice(
+  shipmentId: string,
+): Promise<PaymentAttemptResult> {
+  const res = await fetch(
+    `/api/shipments/${encodeURIComponent(shipmentId)}/sim-pay`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: "fiber-studio-sim" }),
     },
   );
   return parseJson<PaymentAttemptResult>(res);

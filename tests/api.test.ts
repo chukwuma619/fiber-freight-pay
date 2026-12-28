@@ -8,8 +8,10 @@ import {
   createWorkerApp,
   type WorkerAppInstance,
 } from "../apps/worker/src/app";
+import { simulatedFiberPayments } from "../apps/worker/src/schema";
+import { eq } from "drizzle-orm";
 
-describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () => {
+describe("Worker backend (Hono + Drizzle), invoice poller, and Next.js proxy", () => {
   let inst: WorkerAppInstance;
   let server: ServerType;
   let baseUrl: string;
@@ -39,14 +41,16 @@ describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () =>
     inst.close();
   });
 
-  it("runs complete Bucharest -> Belgrade shipment flow on worker and exports CSV", async () => {
+  it("runs complete Bucharest -> Belgrade invoice-QR flow on worker and exports CSV", async () => {
     const cfgRes = await fetch(`${baseUrl}/api/config`);
     expect(cfgRes.status).toBe(200);
     const cfg = (await cfgRes.json()) as {
       paymentMode: string;
+      carrierRpcUrl: string;
       worker?: { running: boolean; tickCount: number };
     };
     expect(cfg.paymentMode).toBe("SIMULATED");
+    expect(cfg.carrierRpcUrl).toBeTruthy();
     expect(cfg.worker).toBeDefined();
 
     const workerStatusRes = await fetch(`${baseUrl}/api/worker/status`);
@@ -108,18 +112,34 @@ describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () =>
     );
     expect(approveRes.status).toBe(200);
     const approved = (await approveRes.json()) as {
-      paymentAttempt: { ok: boolean; code: string };
+      paymentAttempt: { ok: boolean; code: string; payment?: { fiberInvoiceAddress: string } };
       shipment: { status: string };
     };
     expect(approved.paymentAttempt.ok).toBe(true);
-    expect(approved.paymentAttempt.code).toBe("PAID");
-    expect(approved.shipment.status).toBe("PAID");
+    expect(approved.paymentAttempt.code).toBe("AWAITING_PAYMENT");
+    expect(approved.paymentAttempt.payment?.fiberInvoiceAddress).toMatch(/^fibt_sim_/);
+    expect(approved.shipment.status).toBe("AWAITING_PAYMENT");
 
-    // Duplicate payment attempt returns 409
+    // Duplicate invoice attempt returns 409
     const dupRes = await fetch(`${baseUrl}/api/shipments/${shipment.id}/pay`, {
       method: "POST",
     });
     expect(dupRes.status).toBe(409);
+
+    // Simulate payer paying via Fiber Studio
+    const simPayRes = await fetch(
+      `${baseUrl}/api/shipments/${shipment.id}/sim-pay`,
+      { method: "POST" },
+    );
+    expect(simPayRes.status).toBe(200);
+    const paid = (await simPayRes.json()) as {
+      ok: boolean;
+      code: string;
+      shipment: { status: string };
+    };
+    expect(paid.ok).toBe(true);
+    expect(paid.code).toBe("PAID");
+    expect(paid.shipment.status).toBe("PAID");
 
     // Accountant CSV endpoint
     const csvRes = await fetch(`${baseUrl}/api/accountant/export.csv`);
@@ -132,9 +152,47 @@ describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () =>
     expect(csvText).toContain("SUCCEEDED");
   });
 
-  it("auto-reconciles UNCERTAIN payments during FiberRelayWorker.runTick()", async () => {
-    inst.service.setSimulatedTimeout(true, "Success");
+  it("cancels an unpaid invoice via POST /cancel-invoice and unlocks the shipment", async () => {
+    const s = inst.service.createShipment({
+      reference: "TO-2026-API-CANCEL",
+      forwarderName: "Danube Freight Forwarding SRL",
+      carrierName: "Balkan Road Express DOO",
+      carrierCountry: "Serbia (Non-EU)",
+      origin: "Bucharest, RO",
+      destination: "Belgrade, RS",
+      agreedAmountCents: 185000,
+      currency: "EUR",
+    });
+    await inst.service.recordDeliveryProof(s.id, {
+      cmrNumber: "CMR-C-API",
+      deliveredAt: "2026-12-26T11:00:00.000Z",
+      signedBy: "Marko Petrovic",
+    });
+    inst.service.registerInvoice(s.id, {
+      invoiceNumber: "INV-C-API",
+      carrierName: "Balkan Road Express DOO",
+      orderReference: "TO-2026-API-CANCEL",
+      amountCents: 185000,
+      currency: "EUR",
+    });
+    await inst.service.approveInvoice(s.id);
 
+    const cancelRes = await fetch(
+      `${baseUrl}/api/shipments/${s.id}/cancel-invoice`,
+      { method: "POST" },
+    );
+    expect(cancelRes.status).toBe(200);
+    const cancelled = (await cancelRes.json()) as {
+      ok: boolean;
+      code: string;
+      shipment: { status: string };
+    };
+    expect(cancelled.ok).toBe(true);
+    expect(cancelled.code).toBe("INVOICE_CANCELLED");
+    expect(cancelled.shipment.status).toBe("DELIVERED");
+  });
+
+  it("auto-settles AWAITING_PAYMENT invoices during FiberRelayWorker.runTick()", async () => {
     const shipment = inst.service.createShipment({
       reference: "TO-2026-RELAY-1",
       forwarderName: "Danube Freight Forwarding SRL",
@@ -162,7 +220,15 @@ describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () =>
       shipment.id,
       "finance-director",
     );
-    expect(approved.shipment.status).toBe("PAYMENT_UNCERTAIN");
+    expect(approved.shipment.status).toBe("AWAITING_PAYMENT");
+    const paymentHash = approved.paymentAttempt!.payment!.fiberPaymentHash!;
+
+    // Payer pays in Fiber Studio externally
+    inst.db
+      .update(simulatedFiberPayments)
+      .set({ status: "Paid", resolvedStatus: "Paid" })
+      .where(eq(simulatedFiberPayments.paymentHash, paymentHash))
+      .run();
 
     await inst.worker.runTick();
 
@@ -214,98 +280,48 @@ describe("Worker backend (Hono + Drizzle), relay loop, and Next.js proxy", () =>
     expect(csvText).toContain("TO-2026-PROXY-1");
   });
 
-  it("does not spam PAYMENT_RECONCILE_STILL_UNCERTAIN audit rows during worker ticks", async () => {
-    const customInst = createWorkerApp({
-      dbPath: ":memory:",
-      customRails: {
-        SIMULATED: {
-          mode: "SIMULATED",
-          assetLabel: "SIM",
-          async getStatus() {
-            return {
-              mode: "SIMULATED",
-              healthy: true,
-              assetLabel: "SIM",
-              simulatedBalanceShannons: "10000000000",
-              simulatedBalanceCkb: "100",
-              simulatedTimeoutNext: false,
-              simulatedTimeoutOutcome: "Success",
-              error: null,
-            };
-          },
-          async prepareInvoice() {
-            return {
-              ok: true,
-              invoiceAddress: "fibt_sim_still_uncertain",
-              paymentHash: "0xstilluncertain",
-            };
-          },
-          async checkLiquidity() {
-            return { ok: true, availableShannons: 10_000_000_000n };
-          },
-          async executePayment() {
-            return {
-              outcome: "UNCERTAIN",
-              paymentHash: "0xstilluncertain",
-              reason: "Still inflight",
-            };
-          },
-          async reconcilePayment() {
-            return {
-              outcome: "UNCERTAIN",
-              paymentHash: "0xstilluncertain",
-              reason: "Still inflight",
-            };
-          },
-        },
-      },
+  it("does not spam PAYMENT_AWAITING_CHECK audit rows during worker-reconciler or ui-poller polls", async () => {
+    const s = inst.service.createShipment({
+      reference: "TO-2026-NO-SPAM",
+      forwarderName: "Danube SRL",
+      carrierName: "Balkan DOO",
+      carrierCountry: "Serbia",
+      origin: "Bucharest, RO",
+      destination: "Belgrade, RS",
+      agreedAmountCents: 100000,
+      currency: "EUR",
     });
+    await inst.service.recordDeliveryProof(s.id, {
+      cmrNumber: "CMR-NS-1",
+      deliveredAt: "2026-12-26T11:00:00.000Z",
+      signedBy: "Receiver",
+    });
+    inst.service.registerInvoice(s.id, {
+      invoiceNumber: "INV-NS-1",
+      carrierName: "Balkan DOO",
+      orderReference: "TO-2026-NO-SPAM",
+      amountCents: 100000,
+      currency: "EUR",
+    });
+    await inst.service.approveInvoice(s.id);
 
-    try {
-      const s = customInst.service.createShipment({
-        reference: "TO-2026-NO-SPAM",
-        forwarderName: "Danube SRL",
-        carrierName: "Balkan DOO",
-        carrierCountry: "Serbia",
-        origin: "Bucharest, RO",
-        destination: "Belgrade, RS",
-        agreedAmountCents: 100000,
-        currency: "EUR",
-      });
-      await customInst.service.recordDeliveryProof(s.id, {
-        cmrNumber: "CMR-NS-1",
-        deliveredAt: "2026-12-26T11:00:00.000Z",
-        signedBy: "Receiver",
-      });
-      customInst.service.registerInvoice(s.id, {
-        invoiceNumber: "INV-NS-1",
-        carrierName: "Balkan DOO",
-        orderReference: "TO-2026-NO-SPAM",
-        amountCents: 100000,
-        currency: "EUR",
-      });
-      await customInst.service.approveInvoice(s.id);
+    await inst.worker.runTick();
+    await inst.worker.runTick();
+    await inst.service.reconcilePayment(s.id, undefined, "ui-poller");
 
-      await customInst.worker.runTick();
-      await customInst.worker.runTick();
-      await customInst.worker.runTick();
+    const after = inst.service.getShipment(s.id)!;
+    const spamRows = after.auditEvents.filter(
+      (e) => e.eventType === "PAYMENT_AWAITING_CHECK",
+    );
+    expect(spamRows).toHaveLength(0);
+    expect(inst.worker.getStatus().tickCount).toBe(2);
 
-      const after = customInst.service.getShipment(s.id)!;
-      const spamRows = after.auditEvents.filter(
-        (e) => e.eventType === "PAYMENT_RECONCILE_STILL_UNCERTAIN",
-      );
-      expect(spamRows).toHaveLength(0);
-      expect(customInst.worker.getStatus().tickCount).toBe(3);
-
-      // Manual reconcile still logs the event
-      await customInst.service.reconcilePayment(s.id, undefined, "operations");
-      const afterManual = customInst.service.getShipment(s.id)!;
-      const manualRows = afterManual.auditEvents.filter(
-        (e) => e.eventType === "PAYMENT_RECONCILE_STILL_UNCERTAIN",
-      );
-      expect(manualRows).toHaveLength(1);
-    } finally {
-      customInst.close();
-    }
+    // Manual reconcile still logs the event
+    await inst.service.reconcilePayment(s.id, undefined, "operations");
+    const afterManual = inst.service.getShipment(s.id)!;
+    const manualRows = afterManual.auditEvents.filter(
+      (e) => e.eventType === "PAYMENT_AWAITING_CHECK",
+    );
+    expect(manualRows).toHaveLength(1);
   });
 });

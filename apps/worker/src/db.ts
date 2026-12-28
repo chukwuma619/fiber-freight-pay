@@ -24,8 +24,6 @@ const MIGRATIONS_FOLDER = path.resolve(
   "../drizzle",
 );
 
-export const DEFAULT_SIM_BALANCE_SHANNONS = "10000000000"; // 100 Test CKB
-
 export function openDatabase(dbPath: string): AppDatabase {
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -61,9 +59,6 @@ function seedDefaultSettings(db: AppDatabase): void {
           process.env.EUR_TO_TEST_CKB_RATE?.trim() ||
           DEFAULT_EUR_TO_TEST_CKB_RATE,
       },
-      { key: "sim_balance_shannons", value: DEFAULT_SIM_BALANCE_SHANNONS },
-      { key: "sim_timeout_next", value: "0" },
-      { key: "sim_timeout_outcome", value: "Success" },
     ])
     .onConflictDoNothing()
     .run();
@@ -123,9 +118,11 @@ export function appendAuditEvent(
 
 /**
  * Startup crash recovery:
- * - Any payment left IN_FLIGHT (or RESERVED with a payment hash) moves to UNCERTAIN so it
- *   MUST be reconciled before any retry (preventing double spends across restarts).
- * - Any payment left RESERVED with no payment hash crashed before dispatch and moves to FAILED.
+ * - Any payment left RESERVED/IN_FLIGHT WITH a payment hash moves to AWAITING_PAYMENT so the
+ *   worker resumes polling the carrier Fiber node without issuing a duplicate invoice.
+ * - Any payment left RESERVED/IN_FLIGHT with no payment hash crashed before invoice creation
+ *   and moves to FAILED so an invoice can be safely generated.
+ * - Existing AWAITING_PAYMENT rows stay untouched and are polled immediately on startup.
  */
 export function recoverInFlightPayments(db: AppDatabase): number {
   const now = new Date().toISOString();
@@ -142,36 +139,35 @@ export function recoverInFlightPayments(db: AppDatabase): number {
       .all();
 
     for (const row of stuck) {
-      if (row.status === "IN_FLIGHT" || row.fiberPaymentHash) {
+      if (row.fiberPaymentHash) {
         tx.update(payments)
           .set({
-            status: "UNCERTAIN",
-            failureCode: "RESTART_IN_FLIGHT",
-            failureReason:
-              "Process restarted while payment was in flight; reconcile before retrying.",
+            status: "AWAITING_PAYMENT",
+            failureCode: null,
+            failureReason: null,
             updatedAt: now,
           })
           .where(eq(payments.id, row.id))
           .run();
         tx.update(shipments)
-          .set({ status: "PAYMENT_UNCERTAIN", updatedAt: now })
+          .set({ status: "AWAITING_PAYMENT", updatedAt: now })
           .where(eq(shipments.id, row.shipmentId))
           .run();
         appendAuditEvent(
           tx,
           row.shipmentId,
-          "PAYMENT_RECOVERED_UNCERTAIN",
+          "PAYMENT_RECOVERED_AWAITING",
           "system",
-          "Process restarted while payment was in flight; marked UNCERTAIN pending reconciliation.",
+          "Process restarted while invoice was pending; resumed AWAITING_PAYMENT polling.",
           { paymentId: row.id, paymentHash: row.fiberPaymentHash },
         );
       } else {
         tx.update(payments)
           .set({
             status: "FAILED",
-            failureCode: "CRASHED_BEFORE_DISPATCH",
+            failureCode: "CRASHED_BEFORE_INVOICE",
             failureReason:
-              "Process restarted before payment was dispatched to Fiber.",
+              "Process restarted before the Fiber invoice was created.",
             updatedAt: now,
           })
           .where(eq(payments.id, row.id))
@@ -185,7 +181,7 @@ export function recoverInFlightPayments(db: AppDatabase): number {
           row.shipmentId,
           "PAYMENT_RECOVERED_FAILED",
           "system",
-          "Process restarted before payment dispatch; marked FAILED so it can be safely retried.",
+          "Process restarted before invoice creation; marked FAILED so a new invoice can be generated.",
           { paymentId: row.id },
         );
       }

@@ -1,0 +1,2 @@
+DROP INDEX `idx_one_active_payment_per_shipment`;--> statement-breakpoint
+CREATE UNIQUE INDEX `idx_one_active_payment_per_shipment` ON `payments` (`shipment_id`) WHERE "payments"."status" IN ('RESERVED', 'AWAITING_PAYMENT', 'IN_FLIGHT', 'UNCERTAIN', 'SUCCEEDED');

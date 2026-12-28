@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # Official Fiber v0.10.1 operations helper.
-# Defaults to running fnn-cli inside the `fiber-node` Docker Compose service.
+# Defaults to running fnn-cli inside the `carrier-fiber` Docker Compose service.
 # Pass `--url http://127.0.0.1:8227` (or set FIBER_RPC_URL) to target a native node directly.
 
-SERVICE="${FIBER_SERVICE:-fiber-node}"
+SERVICE="${FIBER_SERVICE:-carrier-fiber}"
 RPC_URL="${FIBER_RPC_URL:-}"
 NO_PROXY="127.0.0.1,localhost"
 export NO_PROXY

@@ -4,7 +4,7 @@ import { createWorkerApp } from "./app.js";
 const host = process.env.HOST ?? "127.0.0.1";
 const port = Number(process.env.WORKER_PORT ?? process.env.PORT ?? 4000);
 const workerPollIntervalMs = Number(
-  process.env.WORKER_POLL_INTERVAL_MS ?? 10_000,
+  process.env.WORKER_POLL_INTERVAL_MS ?? 5_000,
 );
 
 const instance = createWorkerApp({

@@ -172,11 +172,76 @@ export const FreightPayApp: React.FC = () => {
     });
   };
 
+  const handleCancelInvoice = async () => {
+    if (!selected) return;
+    await withBusy(async () => {
+      const res = await api.cancelInvoice(
+        selected.id,
+        selected.latestPayment?.id,
+      );
+      if (res.shipment) upsertShipment(res.shipment);
+      setFeedback(res);
+      setConfig(await api.fetchConfig());
+    });
+  };
+
+  const handleSimulatePayInvoice = async () => {
+    if (!selected) return;
+    await withBusy(async () => {
+      const res = await api.simulatePayInvoice(selected.id);
+      if (res.shipment) upsertShipment(res.shipment);
+      setFeedback(res);
+      setConfig(await api.fetchConfig());
+    });
+  };
+
+  // Silently poll carrier node every 3s while the selected order is awaiting payment
+  useEffect(() => {
+    if (!selected || selected.status !== "AWAITING_PAYMENT") return;
+    const shipmentId = selected.id;
+    const paymentId = selected.latestPayment?.id;
+    let cancelled = false;
+    let inFlight = false;
+
+    const timer = window.setInterval(() => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void (async () => {
+        try {
+          const res = await api.reconcilePayment(
+            shipmentId,
+            paymentId,
+            "ui-poller",
+          );
+          if (cancelled || !res.shipment) return;
+          if (res.shipment.status !== "AWAITING_PAYMENT") {
+            upsertShipment(res.shipment);
+            setFeedback(res);
+            try {
+              const cfg = await api.fetchConfig();
+              if (!cancelled) setConfig(cfg);
+            } catch {
+              // Ignore transient config refresh failures
+            }
+          }
+        } catch {
+          // Keep polling silently on transient network hiccups
+        } finally {
+          inFlight = false;
+        }
+      })();
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selected?.id, selected?.status, selected?.latestPayment?.id]);
+
   const healthy = config?.railStatus.healthy ?? false;
-  const forwarderBal =
-    config?.railStatus.forwarderNode?.readyLocalBalanceCkb ?? "0";
+  const isSimulated = config?.paymentMode === "SIMULATED";
   const carrierBal =
-    config?.railStatus.carrierNode?.readyLocalBalanceCkb ?? null;
+    config?.railStatus.carrierNode?.readyLocalBalanceCkb ?? "0";
 
   return (
     <div className="min-h-screen bg-[#f8fafc]">
@@ -237,8 +302,7 @@ export const FreightPayApp: React.FC = () => {
                 }`}
               />
               <span className="font-mono">
-                {forwarderBal}
-                {carrierBal !== null ? ` → ${carrierBal}` : ""} CKB
+                {isSimulated ? "Simulated" : `Carrier · ${carrierBal} CKB`}
               </span>
             </button>
           )}
@@ -353,7 +417,7 @@ export const FreightPayApp: React.FC = () => {
               {selected && config ? (
                 <ShipmentDetail
                   shipment={selected}
-                  hasCarrierRpc={Boolean(config.carrierRpcUrl)}
+                  paymentMode={config.paymentMode}
                   busy={busy}
                   feedback={feedback}
                   onDismissFeedback={() => setFeedback(null)}
@@ -364,6 +428,8 @@ export const FreightPayApp: React.FC = () => {
                   onResolveDispute={handleResolveDispute}
                   onTriggerPayment={handleTriggerPayment}
                   onReconcile={handleReconcile}
+                  onCancelInvoice={handleCancelInvoice}
+                  onSimulatePayInvoice={handleSimulatePayInvoice}
                 />
               ) : (
                 <NewShipmentForm

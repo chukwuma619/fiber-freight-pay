@@ -17,11 +17,8 @@ import { FiberRelayWorker } from "./worker-loop.js";
 
 export interface CreateWorkerAppOptions {
   dbPath?: string;
-  forwarderRpcUrl?: string;
-  carrierRpcUrl?: string | null;
+  carrierRpcUrl?: string;
   rpcTimeoutMs?: number;
-  pollIntervalMs?: number;
-  pollTimeoutMs?: number;
   workerPollIntervalMs?: number;
   startWorkerLoop?: boolean;
   customRails?: Partial<Record<"SIMULATED" | "FIBER_TESTNET", PaymentRail>>;
@@ -44,15 +41,9 @@ export function createWorkerApp(
     process.env.DB_PATH ??
     path.resolve(process.cwd(), "data/freight-pay.sqlite");
 
-  const forwarderRpcUrl =
-    opts.forwarderRpcUrl ??
-    process.env.FIBER_FORWARDER_RPC_URL ??
-    "http://127.0.0.1:8227";
-
   const carrierRpcUrl =
-    opts.carrierRpcUrl !== undefined
-      ? opts.carrierRpcUrl
-      : process.env.FIBER_CARRIER_RPC_URL?.trim() || null;
+    opts.carrierRpcUrl ??
+    (process.env.FIBER_CARRIER_RPC_URL?.trim() || "http://127.0.0.1:8227");
 
   const db = openDatabase(dbPath);
   const recoveredCount = recoverInFlightPayments(db);
@@ -62,11 +53,8 @@ export function createWorkerApp(
   const testnetRail =
     opts.customRails?.FIBER_TESTNET ??
     new FiberTestnetPaymentRail({
-      forwarderRpcUrl,
       carrierRpcUrl,
       rpcTimeoutMs: opts.rpcTimeoutMs,
-      pollIntervalMs: opts.pollIntervalMs,
-      pollTimeoutMs: opts.pollTimeoutMs,
     });
 
   const service = new FreightPaymentService(
@@ -75,13 +63,13 @@ export function createWorkerApp(
       SIMULATED: simulatedRail,
       FIBER_TESTNET: testnetRail,
     },
-    { forwarderRpcUrl, carrierRpcUrl },
+    { carrierRpcUrl },
   );
 
   const worker = new FiberRelayWorker(service, {
     pollIntervalMs:
       opts.workerPollIntervalMs ??
-      Number(process.env.WORKER_POLL_INTERVAL_MS ?? 10_000),
+      Number(process.env.WORKER_POLL_INTERVAL_MS ?? 5_000),
   });
 
   if (opts.startWorkerLoop) {

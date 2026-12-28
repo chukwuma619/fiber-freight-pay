@@ -5,6 +5,7 @@ import {
   evaluateInvoiceMatch,
   formatCents,
   type PaymentAttemptResult,
+  type PaymentMode,
   type RecordPodInput,
   type RegisterInvoiceInput,
   type ShipmentDTO,
@@ -20,12 +21,13 @@ import {
   STATUS_BADGE_CLASSES,
   STATUS_LABELS,
 } from "../lib/ui";
+import { InvoiceQrCode } from "./InvoiceQrCode";
 
 type StepNum = 1 | 2 | 3 | 4;
 
 interface ShipmentDetailProps {
   shipment: ShipmentDTO;
-  hasCarrierRpc: boolean;
+  paymentMode: PaymentMode;
   busy: boolean;
   feedback: PaymentAttemptResult | null;
   onDismissFeedback: () => void;
@@ -36,11 +38,14 @@ interface ShipmentDetailProps {
   onResolveDispute: (note: string) => Promise<void>;
   onTriggerPayment: () => Promise<void>;
   onReconcile: () => Promise<void>;
+  onCancelInvoice: () => Promise<void>;
+  onSimulatePayInvoice: () => Promise<void>;
 }
 
 function getRecommendedStep(s: ShipmentDTO): StepNum {
   if (
     s.status === "PAID" ||
+    s.status === "AWAITING_PAYMENT" ||
     s.status === "PAYMENT_UNCERTAIN" ||
     s.status === "PAYMENT_FAILED" ||
     s.status === "DISPUTED"
@@ -54,7 +59,7 @@ function getRecommendedStep(s: ShipmentDTO): StepNum {
 
 export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
   shipment,
-  hasCarrierRpc,
+  paymentMode,
   busy,
   feedback,
   onDismissFeedback,
@@ -65,6 +70,8 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
   onResolveDispute,
   onTriggerPayment,
   onReconcile,
+  onCancelInvoice,
+  onSimulatePayInvoice,
 }) => {
   const [activeStep, setActiveStep] = useState<StepNum>(() =>
     getRecommendedStep(shipment),
@@ -100,9 +107,6 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
   const [invCurrency, setInvCurrency] = useState(
     shipment.invoice?.currency ?? "EUR",
   );
-  const [fiberReq, setFiberReq] = useState(
-    shipment.invoice?.fiberPaymentRequest ?? "",
-  );
 
   const [disputeReason, setDisputeReason] = useState("");
   const [resolveNote, setResolveNote] = useState(
@@ -127,7 +131,6 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
       shipment.invoice ? (shipment.invoice.amountCents / 100).toFixed(2) : "",
     );
     setInvCurrency(shipment.invoice?.currency ?? shipment.currency);
-    setFiberReq(shipment.invoice?.fiberPaymentRequest ?? "");
     setLocalError(null);
   }, [
     shipment.id,
@@ -188,12 +191,14 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
 
   const locked =
     shipment.latestPayment?.status === "SUCCEEDED" ||
+    shipment.latestPayment?.status === "AWAITING_PAYMENT" ||
     shipment.latestPayment?.status === "UNCERTAIN" ||
     shipment.latestPayment?.status === "IN_FLIGHT";
 
   const invMatched = shipment.invoice?.matchStatus === "MATCHED";
   const invApproved = Boolean(shipment.invoice?.approved);
   const isPaid = shipment.status === "PAID";
+  const isAwaitingPayment = shipment.status === "AWAITING_PAYMENT";
   const isUncertain = shipment.status === "PAYMENT_UNCERTAIN";
   const isDisputed = shipment.status === "DISPUTED";
 
@@ -236,7 +241,6 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
         orderReference: invRef,
         amountCents: cents,
         currency: invCurrency,
-        fiberPaymentRequest: fiberReq.trim() || null,
       });
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
@@ -437,8 +441,10 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
         <div
           className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-[13px] ${
             feedback.ok
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : feedback.code === "UNCERTAIN"
+              ? feedback.code === "AWAITING_PAYMENT"
+                ? "border-sky-200 bg-sky-50 text-sky-800"
+                : "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : feedback.code === "UNCERTAIN" || feedback.code === "AWAITING_PAYMENT"
                 ? "border-amber-200 bg-amber-50 text-amber-800"
                 : "border-rose-200 bg-rose-50 text-rose-800"
           }`}
@@ -776,19 +782,6 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                         <option value="RSD">RSD</option>
                       </select>
                     </label>
-                    {!hasCarrierRpc && (
-                      <label className="flex flex-col gap-1.5 sm:col-span-2">
-                        <span className={LABEL_CLASS}>
-                          Carrier Fiber testnet invoice (fibt...)
-                        </span>
-                        <input
-                          className={`${INPUT_CLASS} font-mono`}
-                          value={fiberReq}
-                          onChange={(e) => setFiberReq(e.target.value)}
-                          placeholder="fibt1..."
-                        />
-                      </label>
-                    )}
                   </div>
                   <div className="mt-5 flex justify-end">
                     <button
@@ -840,8 +833,8 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                           <span className="text-[13px] text-slate-500">
                             {invMatched
                               ? shipment.deliveryProof && !isDisputed
-                                ? "All checks pass. Approving triggers payout immediately."
-                                : "Match passed. Payout fires once CMR and disputes clear."
+                                ? "All checks pass. Approving generates a Fiber invoice & QR code for Fiber Studio."
+                                : "Match passed. Invoice can be generated once CMR and disputes clear."
                               : "Resolve mismatches to enable approval."}
                           </span>
                           <button
@@ -851,7 +844,7 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                             onClick={onApproveInvoice}
                           >
                             {shipment.deliveryProof && !isDisputed
-                              ? "Approve & auto-pay"
+                              ? "Approve & generate invoice"
                               : "Approve invoice"}
                           </button>
                         </>
@@ -872,7 +865,7 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                   Settlement
                 </h2>
                 <p className="m-0 mt-0.5 text-[13px] text-slate-500">
-                  Enforces a single payout per transport order.
+                  Generates a single Fiber invoice per transport order for Fiber Studio payment.
                 </p>
               </div>
               <a
@@ -903,7 +896,9 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                         {shipment.latestPayment.settlementAmountCkb} Test CKB
                       </div>
                       <div className="text-[12px] text-slate-500">
-                        Network fee: {shipment.latestPayment.fiberFeeShannons ?? "0"} shannons
+                        {shipment.latestPayment.fiberFeeShannons !== null
+                          ? `Network fee: ${shipment.latestPayment.fiberFeeShannons} shannons`
+                          : "Settled via Fiber Studio"}
                       </div>
                     </div>
                   </div>
@@ -951,25 +946,31 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2 py-3">
                       <dt className="text-slate-500">Preimage</dt>
                       <dd className="m-0 flex items-center gap-2">
-                        <span
-                          className="font-mono text-[12px] text-slate-800"
-                          title={shipment.latestPayment.fiberPaymentPreimage ?? undefined}
-                        >
-                          {truncateMiddle(shipment.latestPayment.fiberPaymentPreimage)}
-                        </span>
-                        {shipment.latestPayment.fiberPaymentPreimage && (
-                          <button
-                            type="button"
-                            className={BTN_GHOST}
-                            onClick={() =>
-                              void handleCopy(
-                                "preimage",
-                                shipment.latestPayment?.fiberPaymentPreimage,
-                              )
-                            }
-                          >
-                            {copiedKey === "preimage" ? "Copied" : "Copy"}
-                          </button>
+                        {shipment.latestPayment.fiberPaymentPreimage ? (
+                          <>
+                            <span
+                              className="font-mono text-[12px] text-slate-800"
+                              title={shipment.latestPayment.fiberPaymentPreimage}
+                            >
+                              {truncateMiddle(shipment.latestPayment.fiberPaymentPreimage)}
+                            </span>
+                            <button
+                              type="button"
+                              className={BTN_GHOST}
+                              onClick={() =>
+                                void handleCopy(
+                                  "preimage",
+                                  shipment.latestPayment?.fiberPaymentPreimage,
+                                )
+                              }
+                            >
+                              {copiedKey === "preimage" ? "Copied" : "Copy"}
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[12px] text-slate-500">
+                            Held by carrier node
+                          </span>
                         )}
                       </dd>
                     </div>
@@ -987,6 +988,155 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                     >
                       Test duplicate guard
                     </button>
+                  </div>
+                </div>
+              ) : isAwaitingPayment && shipment.latestPayment?.fiberInvoiceAddress ? (
+                <div>
+                  <div className="flex flex-wrap items-end justify-between gap-4 pb-5">
+                    <div>
+                      <span className="inline-flex items-center gap-2 rounded-full bg-sky-50 px-2.5 py-0.5 text-[12px] font-medium text-sky-700">
+                        <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-sky-500" />
+                        Awaiting Fiber Studio payment
+                      </span>
+                      <div className="mt-2 text-[28px] font-semibold tracking-[-0.025em] tabular-nums text-slate-900">
+                        {formatCents(
+                          shipment.latestPayment.commercialAmountCents,
+                          shipment.latestPayment.commercialCurrency,
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-left sm:text-right">
+                      <div className="font-mono text-[15px] font-medium tabular-nums text-slate-900">
+                        {shipment.latestPayment.settlementAmountCkb} Test CKB
+                      </div>
+                      <div className="text-[12px] text-slate-500">
+                        Exact invoice amount ({shipment.latestPayment.mode})
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 items-start gap-6 border-t border-b border-slate-100 py-6 md:grid-cols-[auto_1fr]">
+                    <div className="flex justify-center md:justify-start">
+                      <InvoiceQrCode
+                        value={shipment.latestPayment.fiberInvoiceAddress}
+                        size={220}
+                        title={`Fiber invoice QR code for ${shipment.reference}`}
+                      />
+                    </div>
+
+                    <div className="min-w-0 space-y-4">
+                      <div>
+                        <h3 className="m-0 text-[15px] font-semibold text-slate-900">
+                          Scan with Fiber Studio to pay
+                        </h3>
+                        <p className="m-0 mt-1 text-[13px] text-slate-500">
+                          Scan this QR code in the Fiber Studio app, or copy the
+                          Bech32m invoice below to pay from your Fiber wallet.
+                          Settlement is detected automatically.
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12px] font-medium text-slate-600">
+                            Fiber testnet invoice
+                          </span>
+                          <button
+                            type="button"
+                            className={BTN_SECONDARY}
+                            onClick={() =>
+                              void handleCopy(
+                                "invoice",
+                                shipment.latestPayment?.fiberInvoiceAddress,
+                              )
+                            }
+                          >
+                            {copiedKey === "invoice" ? "Copied" : "Copy invoice"}
+                          </button>
+                        </div>
+                        <div className="select-all break-all rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-[12px] leading-relaxed text-slate-800">
+                          {shipment.latestPayment.fiberInvoiceAddress}
+                        </div>
+                      </div>
+
+                      <dl className="grid grid-cols-1 gap-2 text-[12px] sm:grid-cols-2">
+                        <div className="flex items-center justify-between gap-2 rounded-md bg-slate-50 px-3 py-2 sm:flex-col sm:items-start sm:gap-0.5">
+                          <dt className="text-slate-500">Payment ID</dt>
+                          <dd className="m-0 font-mono text-slate-800">
+                            {shipment.latestPayment.id}
+                          </dd>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 rounded-md bg-slate-50 px-3 py-2 sm:flex-col sm:items-start sm:gap-0.5">
+                          <dt className="text-slate-500">Payment hash</dt>
+                          <dd className="m-0 flex items-center gap-1.5">
+                            <span
+                              className="font-mono text-slate-800"
+                              title={shipment.latestPayment.fiberPaymentHash ?? undefined}
+                            >
+                              {truncateMiddle(
+                                shipment.latestPayment.fiberPaymentHash,
+                                10,
+                                8,
+                              )}
+                            </span>
+                            {shipment.latestPayment.fiberPaymentHash && (
+                              <button
+                                type="button"
+                                className="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-teal-700 hover:text-teal-800"
+                                onClick={() =>
+                                  void handleCopy(
+                                    "hash",
+                                    shipment.latestPayment?.fiberPaymentHash,
+                                  )
+                                }
+                              >
+                                {copiedKey === "hash" ? "Copied" : "Copy"}
+                              </button>
+                            )}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      <p className="m-0 text-[12px] text-slate-500">
+                        Privacy: 0 commercial fields included in the Fiber invoice.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                    <span className="inline-flex items-center gap-2 text-[12px] text-slate-500">
+                      <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-sky-500" />
+                      Checking carrier node automatically…
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className={BTN_SECONDARY}
+                        disabled={busy}
+                        onClick={onReconcile}
+                      >
+                        Check status
+                      </button>
+                      <button
+                        type="button"
+                        className={BTN_DANGER}
+                        disabled={busy}
+                        onClick={onCancelInvoice}
+                      >
+                        Cancel invoice
+                      </button>
+                      {paymentMode === "SIMULATED" &&
+                        shipment.latestPayment.mode === "SIMULATED" && (
+                          <button
+                            type="button"
+                            className={BTN_PRIMARY}
+                            disabled={busy}
+                            onClick={onSimulatePayInvoice}
+                          >
+                            Simulate Fiber Studio payment
+                          </button>
+                        )}
+                    </div>
                   </div>
                 </div>
               ) : isUncertain && shipment.latestPayment ? (
@@ -1059,7 +1209,7 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                       disabled={busy}
                       onClick={onTriggerPayment}
                     >
-                      Trigger payment
+                      Generate Fiber invoice
                     </button>
                   </div>
                 </div>
@@ -1109,7 +1259,7 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
           </details>
         </div>
 
-        {!isDisputed && !isPaid && (
+        {!isDisputed && !isPaid && !isAwaitingPayment && (
           <div className="px-6 py-3.5">
             <details className="disclosure w-full">
               <summary className="text-[13px] font-medium text-slate-600 hover:text-slate-900">

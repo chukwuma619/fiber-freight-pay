@@ -11,7 +11,6 @@ import {
  */
 
 export type FiberCurrency = "Fibb" | "Fibt" | "Fibd";
-export type FiberPaymentStatus = "Created" | "Inflight" | "Success" | "Failed";
 export type FiberInvoiceStatus = "Open" | "Cancelled" | "Expired" | "Received" | "Paid";
 
 export interface FiberScript {
@@ -79,21 +78,6 @@ export interface FiberGetInvoiceResult {
   invoice_address: string;
   invoice: FiberCkbInvoice;
   status: FiberInvoiceStatus;
-}
-
-export interface FiberPaymentResult {
-  payment_hash: string;
-  payment_preimage: string | null;
-  status: FiberPaymentStatus;
-  created_at: string;
-  last_updated_at: string;
-  failed_error: string | null;
-  fee: string;
-}
-
-export interface FiberListPaymentsResult {
-  payments: FiberPaymentResult[];
-  last_cursor: string | null;
 }
 
 export class FiberRpcError extends Error {
@@ -342,36 +326,10 @@ export class FiberRpcClient {
     ]);
   }
 
-  /**
-   * Privacy invariant: never sends custom_records containing commercial data.
-   */
-  sendPayment(params: {
-    invoice: string;
-    timeoutSeconds?: number;
-    maxFeeAmountShannons?: bigint;
-    dryRun?: boolean;
-  }): Promise<FiberPaymentResult> {
-    const body: Record<string, unknown> = {
-      invoice: params.invoice,
-      timeout: toHexU64(params.timeoutSeconds ?? 30),
-    };
-    if (params.maxFeeAmountShannons !== undefined) {
-      body.max_fee_amount = toHexU128(params.maxFeeAmountShannons);
-    }
-    if (params.dryRun) {
-      body.dry_run = true;
-    }
-    return this.call<FiberPaymentResult>("send_payment", [body]);
-  }
-
-  getPayment(paymentHash: string): Promise<FiberPaymentResult> {
-    return this.call<FiberPaymentResult>("get_payment", [
+  cancelInvoice(paymentHash: string): Promise<FiberGetInvoiceResult> {
+    return this.call<FiberGetInvoiceResult>("cancel_invoice", [
       { payment_hash: paymentHash },
     ]);
-  }
-
-  listPayments(params: { status?: FiberPaymentStatus; limit?: number } = {}): Promise<FiberListPaymentsResult> {
-    return this.call<FiberListPaymentsResult>("list_payments", [params]);
   }
 
   connectPeer(

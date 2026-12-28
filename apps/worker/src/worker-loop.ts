@@ -23,7 +23,7 @@ export class FiberRelayWorker {
     this.pollIntervalMs =
       opts.pollIntervalMs && opts.pollIntervalMs > 0
         ? opts.pollIntervalMs
-        : 10_000;
+        : 5_000;
   }
 
   async runTick(): Promise<void> {
@@ -35,15 +35,20 @@ export class FiberRelayWorker {
 
       const shipments = this.service.listShipments();
       for (const shipment of shipments) {
-        if (shipment.status !== "PAYMENT_UNCERTAIN" || !shipment.latestPayment) {
+        if (
+          (shipment.status !== "AWAITING_PAYMENT" &&
+            shipment.status !== "PAYMENT_UNCERTAIN") ||
+          !shipment.latestPayment
+        ) {
           continue;
         }
+        const previousStatus = shipment.status;
         const res = await this.service.reconcilePayment(
           shipment.id,
           shipment.latestPayment.id,
           "worker-reconciler",
         );
-        if (res.shipment && res.shipment.status !== "PAYMENT_UNCERTAIN") {
+        if (res.shipment && res.shipment.status !== previousStatus) {
           this.autoReconciledCount += 1;
         }
       }
