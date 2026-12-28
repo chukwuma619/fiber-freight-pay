@@ -19,12 +19,12 @@ if [ -z "${CARRIER_IP}" ]; then
   exit 1
 fi
 
-CARRIER_INFO="$(docker compose exec -T -e NO_PROXY=127.0.0.1,localhost carrier-fiber fnn-cli info)"
+CARRIER_INFO="$(docker compose exec -T -e NO_PROXY=127.0.0.1,localhost carrier-fiber fnn-cli --url http://carrier-fiber:8227 -o json info)"
 CARRIER_PUBKEY="$(printf '%s\n' "${CARRIER_INFO}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["pubkey"])')"
 
 echo "Connecting fiber-node -> carrier-fiber (${CARRIER_PUBKEY} at /ip4/${CARRIER_IP}/tcp/8228)..."
 docker compose exec -T -e NO_PROXY=127.0.0.1,localhost fiber-node \
-  fnn-cli peer connect_peer \
+  fnn-cli --url http://fiber-node:8227 peer connect_peer \
   --pubkey "${CARRIER_PUBKEY}" \
   --address "/ip4/${CARRIER_IP}/tcp/8228" \
   --save true

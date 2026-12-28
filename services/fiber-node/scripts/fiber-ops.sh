@@ -24,7 +24,7 @@ run_cli() {
   if [ -n "${RPC_URL}" ]; then
     fnn-cli --url "${RPC_URL}" "$@"
   else
-    docker compose exec -T -e NO_PROXY=127.0.0.1,localhost "${SERVICE}" fnn-cli "$@"
+    docker compose exec -T -e NO_PROXY=127.0.0.1,localhost "${SERVICE}" fnn-cli --url "http://${SERVICE}:8227" "$@"
   fi
 }
 
@@ -98,7 +98,7 @@ case "${cmd}" in
       echo "ERROR: python3 is required to extract default_funding_lock_script from node_info." >&2
       exit 1
     fi
-    node_info_json="$(run_cli info)"
+    node_info_json="$(run_cli -o json info)"
     close_script_json="$(python3 - "${node_info_json}" <<'PY'
 import json, sys
 info = json.loads(sys.argv[1])

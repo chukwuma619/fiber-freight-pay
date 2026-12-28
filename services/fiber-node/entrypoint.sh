@@ -47,6 +47,17 @@ fi
 
 FIBER_NODE_NAME="${FIBER_NODE_NAME:-}"
 FIBER_RPC_BIND="${FIBER_RPC_BIND:-0.0.0.0:8227}"
+if [ "${DRY_RUN_RENDER}" != "1" ] && [ -z "${RPC_BISCUIT_PUBLIC_KEY:-}" ] && [[ "${FIBER_RPC_BIND}" == 0.0.0.0:* ]]; then
+  RPC_PORT="${FIBER_RPC_BIND#0.0.0.0:}"
+  CONTAINER_IP="$(hostname -i 2>/dev/null | awk '{print $1}')"
+  if [ -n "${CONTAINER_IP}" ]; then
+    EFFECTIVE_RPC_BIND="${CONTAINER_IP}:${RPC_PORT}"
+  else
+    EFFECTIVE_RPC_BIND="127.0.0.1:${RPC_PORT}"
+  fi
+else
+  EFFECTIVE_RPC_BIND="${FIBER_RPC_BIND}"
+fi
 FIBER_P2P_PORT="${FIBER_P2P_PORT:-8228}"
 FIBER_CKB_RPC_URL="${FIBER_CKB_RPC_URL:-https://testnet.ckbapp.dev/}"
 FIBER_ANNOUNCED_ADDR="${FIBER_ANNOUNCED_ADDR:-}"
@@ -85,7 +96,7 @@ if [ ! -f "${CONFIG_FILE}" ] || [ "${FIBER_OVERWRITE_CONFIG:-false}" = "true" ];
     -v p2p_port="${FIBER_P2P_PORT}" \
     -v node_name="${FIBER_NODE_NAME}" \
     -v announced_addr="${FIBER_ANNOUNCED_ADDR}" \
-    -v rpc_bind="${FIBER_RPC_BIND}" \
+    -v rpc_bind="${EFFECTIVE_RPC_BIND}" \
     -v ckb_rpc="${FIBER_CKB_RPC_URL}" \
     '
     BEGIN {
@@ -178,5 +189,5 @@ if [ "${DRY_RUN_RENDER}" = "1" ]; then
 fi
 
 shift # remove leading "fnn"
-echo "[fiber-node] Starting fnn (name=${FIBER_NODE_NAME:-unnamed}, chain=testnet, rpc=${FIBER_RPC_BIND}, p2p=${FIBER_P2P_PORT}, home=${FIBER_HOME})"
-exec fnn -c "${CONFIG_FILE}" -d "${FIBER_HOME}" "$@"
+echo "[fiber-node] Starting fnn (name=${FIBER_NODE_NAME:-unnamed}, chain=testnet, rpc=${EFFECTIVE_RPC_BIND}, p2p=${FIBER_P2P_PORT}, home=${FIBER_HOME})"
+exec fnn -c "${CONFIG_FILE}" -d "${FIBER_HOME}" --rpc-listening-addr "${EFFECTIVE_RPC_BIND}" "$@"
