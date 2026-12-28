@@ -94,12 +94,17 @@ case "${cmd}" in
     if [ "${2:-}" = "--force" ]; then
       force="true"
     fi
-    if ! command -v python3 >/dev/null 2>&1; then
-      echo "ERROR: python3 is required to extract default_funding_lock_script from node_info." >&2
-      exit 1
-    fi
-    node_info_json="$(run_cli -o json info)"
-    close_script_json="$(python3 - "${node_info_json}" <<'PY'
+    if [ "${force}" = "true" ]; then
+      run_cli channel shutdown_channel \
+        --channel-id "${channel_id}" \
+        --force true
+    else
+      if ! command -v python3 >/dev/null 2>&1; then
+        echo "ERROR: python3 is required to extract default_funding_lock_script from node_info." >&2
+        exit 1
+      fi
+      node_info_json="$(run_cli -o json info)"
+      close_script_json="$(python3 - "${node_info_json}" <<'PY'
 import json, sys
 info = json.loads(sys.argv[1])
 script = info.get("default_funding_lock_script") or info.get("result", {}).get("default_funding_lock_script")
@@ -108,11 +113,12 @@ if not script:
 print(json.dumps(script))
 PY
 )"
-    run_cli channel shutdown_channel \
-      --channel-id "${channel_id}" \
-      --close-script "${close_script_json}" \
-      --fee-rate 1000 \
-      --force "${force}"
+      run_cli channel shutdown_channel \
+        --channel-id "${channel_id}" \
+        --close-script "${close_script_json}" \
+        --fee-rate 1000 \
+        --force false
+    fi
     ;;
   help|-h|--help)
     usage
