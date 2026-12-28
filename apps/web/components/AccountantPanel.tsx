@@ -1,8 +1,17 @@
 "use client";
 
 import React from "react";
-import { formatCents, type ShipmentDTO } from "@fiber-freight/shared";
-import { STATUS_BADGE_CLASSES } from "../lib/ui";
+import {
+  formatCents,
+  formatShannonsAsCkb,
+  type ShipmentDTO,
+} from "@fiber-freight/shared";
+import {
+  BTN_PRIMARY,
+  CARD_CLASS,
+  STATUS_BADGE_CLASSES,
+  STATUS_LABELS,
+} from "../lib/ui";
 
 interface AccountantPanelProps {
   shipments: ShipmentDTO[];
@@ -13,100 +22,119 @@ export const AccountantPanel: React.FC<AccountantPanelProps> = ({
   shipments,
   onSelect,
 }) => {
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="rounded-[10px] border border-[#d9e1e8] bg-white p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]">
-        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="mt-0 mb-1 text-[18px] font-bold">
-              Accountant Reconciliation Ledger
-            </h2>
-            <p className="m-0 text-[13px] text-[#566775]">
-              Links each transport order, carrier invoice, CMR/POD proof, approval, and settlement status for authorized accountants and auditors.
-            </p>
-          </div>
-          <a
-            className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-[11px] py-1.5 text-[12px] font-semibold text-white no-underline transition-colors hover:bg-[#085453]"
-            href="/api/accountant/export.csv"
-          >
-            Download Full Accountant CSV
-          </a>
-        </div>
+  const paidShipments = shipments.filter((s) => s.status === "PAID");
+  const totalCommercialCents = shipments.reduce(
+    (sum, s) => sum + s.agreedAmountCents,
+    0,
+  );
+  const settledShannons = paidShipments.reduce((sum, s) => {
+    const raw =
+      s.latestPayment?.settlementAmountShannons ?? s.settlementAmountShannons;
+    return sum + BigInt(raw);
+  }, 0n);
 
+  const primaryCurrency = shipments[0]?.currency ?? "EUR";
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-slate-900">
+            Accountant ledger
+          </h1>
+          <p className="m-0 mt-1 text-[13px] text-slate-500">
+            Reconciles orders, CMR proofs, invoices, and off-chain Fiber settlements.
+          </p>
+        </div>
+        <a className={BTN_PRIMARY} href="/api/accountant/export.csv">
+          Export CSV
+        </a>
+      </div>
+
+      {/* Unified KPI strip */}
+      <div
+        className={`${CARD_CLASS} grid grid-cols-2 divide-y divide-slate-100 sm:grid-cols-4 sm:divide-x sm:divide-y-0`}
+      >
+        <div className="px-5 py-4">
+          <div className="text-[12px] text-slate-500">Orders</div>
+          <div className="mt-1 text-[22px] font-semibold tabular-nums text-slate-900">
+            {shipments.length}
+          </div>
+        </div>
+        <div className="px-5 py-4">
+          <div className="text-[12px] text-slate-500">Paid</div>
+          <div className="mt-1 text-[22px] font-semibold tabular-nums text-emerald-700">
+            {paidShipments.length}
+          </div>
+        </div>
+        <div className="px-5 py-4">
+          <div className="text-[12px] text-slate-500">Commercial value</div>
+          <div className="mt-1 font-mono text-[19px] font-semibold tabular-nums text-slate-900">
+            {formatCents(totalCommercialCents, primaryCurrency)}
+          </div>
+        </div>
+        <div className="px-5 py-4">
+          <div className="text-[12px] text-slate-500">Settled Test CKB</div>
+          <div className="mt-1 font-mono text-[19px] font-semibold tabular-nums text-slate-900">
+            {formatShannonsAsCkb(settledShannons.toString())}
+          </div>
+        </div>
+      </div>
+
+      {/* Clean Ledger Table */}
+      <div className={`${CARD_CLASS} overflow-hidden`}>
         {shipments.length === 0 ? (
-          <p className="m-0 text-[#566775]">No shipments recorded yet.</p>
+          <p className="m-0 px-6 py-12 text-center text-[13px] text-slate-400">
+            No orders recorded yet.
+          </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-[12px]">
+            <table className="w-full border-collapse text-[13px]">
               <thead>
-                <tr>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    Order Ref
-                  </th>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    Route / Carrier
-                  </th>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    Commercial
-                  </th>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    CMR / POD
-                  </th>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    Invoice
-                  </th>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    Mode / Asset
-                  </th>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    Payment Status
-                  </th>
-                  <th className="border-b border-[#d9e1e8] bg-[#f8fafc] px-2.5 py-[9px] text-left font-bold text-[#566775]">
-                    Payment Hash
-                  </th>
+                <tr className="border-b border-slate-100 bg-slate-50/70 text-[12px] font-medium text-slate-500">
+                  <th className="px-5 py-3 text-left font-medium">Reference</th>
+                  <th className="px-5 py-3 text-left font-medium">Route</th>
+                  <th className="px-5 py-3 text-left font-medium">CMR</th>
+                  <th className="px-5 py-3 text-left font-medium">Invoice</th>
+                  <th className="px-5 py-3 text-right font-medium">Amount</th>
+                  <th className="px-5 py-3 text-right font-medium">Test CKB</th>
+                  <th className="px-5 py-3 text-left font-medium">Status</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-slate-100">
                 {shipments.map((s) => (
                   <tr
                     key={s.id}
                     onClick={() => onSelect(s.id)}
-                    className="group cursor-pointer"
+                    className="cursor-pointer transition-colors hover:bg-slate-50"
                   >
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top font-mono text-[0.9em] group-hover:bg-[#e7f4f3]">
+                    <td className="px-5 py-3.5 font-mono text-[12px] font-medium text-slate-900">
                       {s.reference}
                     </td>
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top group-hover:bg-[#e7f4f3]">
-                      {s.origin} → {s.destination}
-                      <div className="text-[12px] text-[#566775]">{s.carrierName}</div>
+                    <td className="px-5 py-3.5 text-slate-900">
+                      {s.origin.split(",")[0]} → {s.destination.split(",")[0]}
+                      <div className="text-[12px] text-slate-500">
+                        {s.carrierName}
+                      </div>
                     </td>
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top font-mono text-[0.9em] group-hover:bg-[#e7f4f3]">
+                    <td className="px-5 py-3.5 font-mono text-[12px] text-slate-600">
+                      {s.deliveryProof ? s.deliveryProof.cmrNumber : "—"}
+                    </td>
+                    <td className="px-5 py-3.5 font-mono text-[12px] text-slate-600">
+                      {s.invoice ? s.invoice.invoiceNumber : "—"}
+                    </td>
+                    <td className="px-5 py-3.5 text-right font-mono tabular-nums text-slate-900">
                       {formatCents(s.agreedAmountCents, s.currency)}
                     </td>
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top group-hover:bg-[#e7f4f3]">
-                      {s.deliveryProof ? s.deliveryProof.cmrNumber : "Missing"}
+                    <td className="px-5 py-3.5 text-right font-mono tabular-nums text-slate-600">
+                      {s.latestPayment?.settlementAmountCkb ?? s.settlementAmountCkb}
                     </td>
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top group-hover:bg-[#e7f4f3]">
-                      {s.invoice
-                        ? `${s.invoice.invoiceNumber} (${s.invoice.matchStatus}${s.invoice.approved ? ", Approved" : ""})`
-                        : "Missing"}
-                    </td>
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top group-hover:bg-[#e7f4f3]">
-                      {s.latestPayment
-                        ? `${s.latestPayment.mode} · ${s.latestPayment.settlementAmountCkb} Test CKB`
-                        : `${s.settlementAmountCkb} Test CKB (est.)`}
-                    </td>
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top group-hover:bg-[#e7f4f3]">
+                    <td className="px-5 py-3.5">
                       <span
-                        className={`inline-block rounded-full border px-2.5 py-[3px] text-[11px] font-bold ${STATUS_BADGE_CLASSES[s.status]}`}
+                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium ${STATUS_BADGE_CLASSES[s.status]}`}
                       >
-                        {s.latestPayment?.status ?? "UNPAID"}
+                        {STATUS_LABELS[s.status]}
                       </span>
-                    </td>
-                    <td className="border-b border-[#d9e1e8] px-2.5 py-[9px] align-top font-mono text-[12px] text-[#566775] group-hover:bg-[#e7f4f3]">
-                      {s.latestPayment?.fiberPaymentHash
-                        ? `${s.latestPayment.fiberPaymentHash.slice(0, 14)}…`
-                        : "—"}
                     </td>
                   </tr>
                 ))}
@@ -116,35 +144,48 @@ export const AccountantPanel: React.FC<AccountantPanelProps> = ({
         )}
       </div>
 
-      <div className="rounded-[10px] border border-[#c1ccd6] bg-[#f8fafc] p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]">
-        <h3 className="mt-0 mb-1 text-[15px] font-bold">
-          Prototype Scope &amp; Honest Limitations (v1)
-        </h3>
-        <ul className="mt-2 mb-0 flex list-disc flex-col gap-1.5 pl-[18px]">
-          <li>
-            <strong>No live USDC or USDT on CKB:</strong> As of December 2026, Force Bridge has
-            sunset and USDI was discontinued in June 2026. This prototype uses{" "}
-            <strong>Testnet CKB</strong> (real Fiber testnet{" "}
-            <code className="font-mono text-[0.9em]">Fibt</code> or local simulation) and is{" "}
-            <strong>not real euros</strong>.
-          </li>
-          <li>
-            <strong>Privacy boundary:</strong> Commercial rates, company names, routes,
-            invoice numbers, and CMR documents stay off-chain in the local SQLite database and
-            are never placed into Fiber invoice descriptions. Fiber payments route off-chain,
-            but <em>opening and closing payment channels is visible on-chain</em>.
-          </li>
-          <li>
-            <strong>Not post-quantum private:</strong> Do not treat this prototype as a
-            post-quantum private payment system.
-          </li>
-          <li>
-            <strong>Deferred to later phases:</strong> Real EUR/USD settlement (requires a live
-            stablecoin and licensed payment/FX providers), VAT/e-invoicing compliance workflows,
-            and integrations with Romanian accounting tools (SAGA, SmartBill Conta, WinMENTOR,
-            NextUp, ContApp) or TMS/ERP platforms.
-          </li>
-        </ul>
+      {/* Collapsible Honest Limitations */}
+      <div className={`${CARD_CLASS} px-6 py-3.5`}>
+        <details className="disclosure w-full">
+          <summary className="text-[13px] font-medium text-slate-500 hover:text-slate-900">
+            Prototype scope &amp; limitations (v1)
+          </summary>
+          <ul className="mt-3 mb-1 list-disc space-y-2 border-t border-slate-100 pt-3 pl-5 text-[13px] text-slate-600">
+            <li>
+              <strong className="font-medium text-slate-800">
+                No live USDC or USDT on CKB:
+              </strong>{" "}
+              As of December 2026, Force Bridge has sunset and USDI was
+              discontinued in June 2026. This prototype uses Testnet CKB (real
+              Fiber testnet <code className="font-mono text-[12px]">Fibt</code>{" "}
+              on CKB pudge testnet) and is not real euros.
+            </li>
+            <li>
+              <strong className="font-medium text-slate-800">
+                Privacy boundary:
+              </strong>{" "}
+              Commercial rates, company names, routes, invoice numbers, and CMR
+              documents stay off-chain in local SQLite and are never placed into
+              Fiber invoice descriptions. Payments route off-chain, but opening
+              and closing payment channels is visible on-chain.
+            </li>
+            <li>
+              <strong className="font-medium text-slate-800">
+                Not post-quantum private:
+              </strong>{" "}
+              Do not treat this prototype as a post-quantum private payment
+              system.
+            </li>
+            <li>
+              <strong className="font-medium text-slate-800">
+                Deferred integrations:
+              </strong>{" "}
+              Real EUR/USD settlement, VAT/e-invoicing compliance, and Romanian
+              accounting tool integrations (SAGA, SmartBill Conta, WinMENTOR,
+              NextUp, ContApp) are out of scope for v1.
+            </li>
+          </ul>
+        </details>
       </div>
     </div>
   );

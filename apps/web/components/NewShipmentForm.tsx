@@ -6,11 +6,20 @@ import {
   formatShannonsAsCkb,
   type CreateShipmentInput,
 } from "@fiber-freight/shared";
-import { INPUT_CLASS } from "../lib/ui";
+import {
+  BTN_GHOST,
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+  CARD_CLASS,
+  INPUT_CLASS,
+  LABEL_CLASS,
+} from "../lib/ui";
 
 interface NewShipmentFormProps {
   rate: string;
   busy: boolean;
+  hasExistingShipments?: boolean;
+  onCancel?: () => void;
   onCreate: (input: CreateShipmentInput) => Promise<void>;
 }
 
@@ -22,6 +31,8 @@ function makeOrderRef(): string {
 export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
   rate,
   busy,
+  hasExistingShipments = false,
+  onCancel,
   onCreate,
 }) => {
   const [reference, setReference] = useState("TO-2026-RO-RS-1001");
@@ -38,7 +49,7 @@ export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
     setReference(makeOrderRef());
   }, []);
 
-  const loadExample = () => {
+  const loadSample = () => {
     setReference(makeOrderRef());
     setForwarderName("Danube Freight Forwarding SRL (Romania)");
     setCarrierName("Balkan Road Express DOO (Serbia)");
@@ -67,7 +78,7 @@ export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
     setError(null);
     const cents = Math.round(Number(amountEur) * 100);
     if (!Number.isFinite(cents) || cents <= 0) {
-      setError("Please enter a valid positive agreed amount.");
+      setError("Please enter a valid positive amount.");
       return;
     }
     try {
@@ -88,151 +99,148 @@ export const NewShipmentForm: React.FC<NewShipmentFormProps> = ({
   };
 
   return (
-    <div className="rounded-[10px] border border-[#d9e1e8] bg-white p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]">
-      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+    <div className={CARD_CLASS}>
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
         <div>
-          <h2 className="mt-0 mb-1 text-[18px] font-bold">
-            Register Transport Order
-          </h2>
-          <p className="m-0 text-[13px] text-[#566775]">
-            Step 1: Enter the agreed shipment details. Commercial rates and company names stay off-chain in this local database.
+          <h1 className="m-0 text-[18px] font-semibold tracking-[-0.015em] text-slate-900">
+            New transport order
+          </h1>
+          <p className="m-0 mt-1 text-[13px] text-slate-500">
+            Commercial rates and company names stay off-chain.
           </p>
         </div>
-        <button
-          type="button"
-          className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-[#f8fafc] px-[11px] py-1.5 text-[12px] font-semibold text-[#16222c] transition-colors hover:bg-[#eef2f6]"
-          onClick={loadExample}
-        >
-          Load Bucharest → Belgrade Example
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className={BTN_SECONDARY}
+            disabled={busy}
+            onClick={loadSample}
+          >
+            Load sample order
+          </button>
+          {hasExistingShipments && onCancel && (
+            <button
+              type="button"
+              className={BTN_GHOST}
+              onClick={onCancel}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">
-            Order Reference
-          </span>
-          <input
-            required
-            className={INPUT_CLASS}
-            value={reference}
-            onChange={(e) => setReference(e.target.value)}
-            placeholder="TO-2026-RO-RS-1001"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">
-            Forwarder (Payer)
-          </span>
-          <input
-            required
-            className={INPUT_CLASS}
-            value={forwarderName}
-            onChange={(e) => setForwarderName(e.target.value)}
-            placeholder="Danube Freight Forwarding SRL"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">
-            Subcontracted Carrier (Payee)
-          </span>
-          <input
-            required
-            className={INPUT_CLASS}
-            value={carrierName}
-            onChange={(e) => setCarrierName(e.target.value)}
-            placeholder="Balkan Road Express DOO"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">
-            Carrier Jurisdiction
-          </span>
-          <input
-            required
-            className={INPUT_CLASS}
-            value={carrierCountry}
-            onChange={(e) => setCarrierCountry(e.target.value)}
-            placeholder="Serbia (Non-EU)"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">Origin</span>
-          <input
-            required
-            className={INPUT_CLASS}
-            value={origin}
-            onChange={(e) => setOrigin(e.target.value)}
-            placeholder="Bucharest, RO"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">
-            Destination
-          </span>
-          <input
-            required
-            className={INPUT_CLASS}
-            value={destination}
-            onChange={(e) => setDestination(e.target.value)}
-            placeholder="Belgrade, RS"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">
-            Agreed Freight Amount
-          </span>
-          <input
-            required
-            type="number"
-            step="0.01"
-            min="0.01"
-            className={INPUT_CLASS}
-            value={amountEur}
-            onChange={(e) => setAmountEur(e.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-semibold text-[#566775]">
-            Invoice Currency
-          </span>
-          <select
-            className={INPUT_CLASS}
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value)}
-          >
-            <option value="EUR">EUR</option>
-            <option value="USD">USD</option>
-            <option value="RON">RON</option>
-            <option value="RSD">RSD</option>
-          </select>
-        </label>
-
-        <div className="col-span-full flex flex-wrap items-center justify-between gap-3 border-t border-[#d9e1e8] pt-2">
-          <div>
-            Test settlement equivalent:{" "}
-            <strong className="font-mono text-[0.9em]">{previewCkb} Test CKB</strong>{" "}
-            <span className="text-[#566775]">
-              (demo scale {rate} Test CKB/EUR — NOT real euros)
-            </span>
-          </div>
-          <button
-            type="submit"
-            className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-3.5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#085453] disabled:cursor-not-allowed disabled:opacity-55"
-            disabled={busy}
-          >
-            Register Transport Order
-          </button>
-        </div>
-
+      <form onSubmit={handleSubmit} className="p-6">
         {error && (
           <div
-            className="col-span-full rounded-[8px] border border-[#e9b1b3] bg-[#fdeeee] px-3 py-2.5 text-[13px] text-[#a3262a]"
+            className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] text-rose-700"
             role="alert"
           >
             {error}
           </div>
         )}
+
+        <div className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Order reference</span>
+            <input
+              required
+              className={`${INPUT_CLASS} font-mono`}
+              value={reference}
+              onChange={(e) => setReference(e.target.value)}
+              placeholder="TO-2026-RO-RS-1001"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Carrier jurisdiction</span>
+            <input
+              required
+              className={INPUT_CLASS}
+              value={carrierCountry}
+              onChange={(e) => setCarrierCountry(e.target.value)}
+              placeholder="Serbia (Non-EU)"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Forwarder (payer)</span>
+            <input
+              required
+              className={INPUT_CLASS}
+              value={forwarderName}
+              onChange={(e) => setForwarderName(e.target.value)}
+              placeholder="Danube Freight Forwarding SRL"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Carrier (payee)</span>
+            <input
+              required
+              className={INPUT_CLASS}
+              value={carrierName}
+              onChange={(e) => setCarrierName(e.target.value)}
+              placeholder="Balkan Road Express DOO"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Origin</span>
+            <input
+              required
+              className={INPUT_CLASS}
+              value={origin}
+              onChange={(e) => setOrigin(e.target.value)}
+              placeholder="Bucharest, RO"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Destination</span>
+            <input
+              required
+              className={INPUT_CLASS}
+              value={destination}
+              onChange={(e) => setDestination(e.target.value)}
+              placeholder="Belgrade, RS"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Agreed amount</span>
+            <input
+              required
+              type="number"
+              step="0.01"
+              min="0.01"
+              className={`${INPUT_CLASS} tabular-nums`}
+              value={amountEur}
+              onChange={(e) => setAmountEur(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLASS}>Currency</span>
+            <select
+              className={INPUT_CLASS}
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
+            >
+              <option value="EUR">EUR</option>
+              <option value="USD">USD</option>
+              <option value="RON">RON</option>
+              <option value="RSD">RSD</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-5">
+          <div className="text-[13px] text-slate-500">
+            Est. settlement:{" "}
+            <span className="font-mono font-medium tabular-nums text-slate-900">
+              {previewCkb} Test CKB
+            </span>{" "}
+            · not real EUR
+          </div>
+          <button type="submit" className={BTN_PRIMARY} disabled={busy}>
+            Create order
+          </button>
+        </div>
       </form>
     </div>
   );

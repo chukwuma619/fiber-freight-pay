@@ -5,20 +5,30 @@ import {
   evaluateInvoiceMatch,
   formatCents,
   type PaymentAttemptResult,
-  type PaymentMode,
-  type PaymentStatus,
   type RecordPodInput,
   type RegisterInvoiceInput,
   type ShipmentDTO,
 } from "@fiber-freight/shared";
-import { INPUT_CLASS, STATUS_BADGE_CLASSES } from "../lib/ui";
+import {
+  BTN_DANGER,
+  BTN_GHOST,
+  BTN_PRIMARY,
+  BTN_SECONDARY,
+  CARD_CLASS,
+  INPUT_CLASS,
+  LABEL_CLASS,
+  STATUS_BADGE_CLASSES,
+  STATUS_LABELS,
+} from "../lib/ui";
+
+type StepNum = 1 | 2 | 3 | 4;
 
 interface ShipmentDetailProps {
   shipment: ShipmentDTO;
-  mode: PaymentMode;
   hasCarrierRpc: boolean;
   busy: boolean;
   feedback: PaymentAttemptResult | null;
+  onDismissFeedback: () => void;
   onRecordPod: (input: RecordPodInput) => Promise<void>;
   onRegisterInvoice: (input: RegisterInvoiceInput) => Promise<void>;
   onApproveInvoice: () => Promise<void>;
@@ -28,40 +38,26 @@ interface ShipmentDetailProps {
   onReconcile: () => Promise<void>;
 }
 
-const STATUS_LABELS: Record<ShipmentDTO["status"], string> = {
-  REGISTERED: "Awaiting CMR/POD & Invoice",
-  DELIVERED: "Delivered (CMR Recorded)",
-  DISPUTED: "Disputed — Payment Held",
-  PAYMENT_UNCERTAIN: "Payment Uncertain — Reconcile",
-  PAYMENT_FAILED: "Payment Failed / Blocked",
-  PAID: "Paid",
-};
-
-const PAYMENT_STATUS_TEXT_CLASSES: Record<PaymentStatus, string> = {
-  RESERVED: "text-[#566775]",
-  IN_FLIGHT: "text-[#085453]",
-  UNCERTAIN: "text-[#9a5800]",
-  SUCCEEDED: "text-[#146c43]",
-  FAILED: "text-[#a3262a]",
-};
-
-const CARD_CLASS =
-  "rounded-[10px] border border-[#d9e1e8] bg-white p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]";
-
-const STEP_BASE =
-  "rounded-[7px] border px-2.5 py-[7px] text-center text-[12px] font-semibold";
-const STEP_DONE = `${STEP_BASE} border-[#a7d7be] bg-[#e8f5ee] text-[#146c43]`;
-const STEP_ACTIVE = `${STEP_BASE} border-[#9ad1cf] bg-[#e7f4f3] text-[#085453]`;
-const STEP_WARN = `${STEP_BASE} border-[#efc982] bg-[#fff5e3] text-[#9a5800]`;
-const STEP_BLOCKED = `${STEP_BASE} border-[#e9b1b3] bg-[#fdeeee] text-[#a3262a]`;
-const STEP_PENDING = `${STEP_BASE} border-[#d9e1e8] bg-[#f8fafc] text-[#566775]`;
+function getRecommendedStep(s: ShipmentDTO): StepNum {
+  if (
+    s.status === "PAID" ||
+    s.status === "PAYMENT_UNCERTAIN" ||
+    s.status === "PAYMENT_FAILED" ||
+    s.status === "DISPUTED"
+  ) {
+    return 4;
+  }
+  if (!s.deliveryProof) return 2;
+  if (!s.invoice || !s.invoice.approved) return 3;
+  return 4;
+}
 
 export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
   shipment,
-  mode,
   hasCarrierRpc,
   busy,
   feedback,
+  onDismissFeedback,
   onRecordPod,
   onRegisterInvoice,
   onApproveInvoice,
@@ -70,25 +66,48 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
   onTriggerPayment,
   onReconcile,
 }) => {
-  const [cmrNumber, setCmrNumber] = useState(shipment.deliveryProof?.cmrNumber ?? "");
+  const [activeStep, setActiveStep] = useState<StepNum>(() =>
+    getRecommendedStep(shipment),
+  );
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const [cmrNumber, setCmrNumber] = useState(
+    shipment.deliveryProof?.cmrNumber ?? "",
+  );
   const [deliveredAt, setDeliveredAt] = useState(
     shipment.deliveryProof?.deliveredAt?.slice(0, 16) ?? "",
   );
-  const [signedBy, setSignedBy] = useState(shipment.deliveryProof?.signedBy ?? "");
-  const [docHash, setDocHash] = useState(shipment.deliveryProof?.documentHash ?? "");
+  const [signedBy, setSignedBy] = useState(
+    shipment.deliveryProof?.signedBy ?? "",
+  );
+  const [docHash, setDocHash] = useState(
+    shipment.deliveryProof?.documentHash ?? "",
+  );
   const [podNotes, setPodNotes] = useState(shipment.deliveryProof?.notes ?? "");
 
-  const [invNumber, setInvNumber] = useState(shipment.invoice?.invoiceNumber ?? "");
-  const [invCarrier, setInvCarrier] = useState(shipment.invoice?.carrierName ?? "");
-  const [invRef, setInvRef] = useState(shipment.invoice?.orderReference ?? "");
+  const [invNumber, setInvNumber] = useState(
+    shipment.invoice?.invoiceNumber ?? "",
+  );
+  const [invCarrier, setInvCarrier] = useState(
+    shipment.invoice?.carrierName ?? "",
+  );
+  const [invRef, setInvRef] = useState(
+    shipment.invoice?.orderReference ?? "",
+  );
   const [invAmount, setInvAmount] = useState(
     shipment.invoice ? (shipment.invoice.amountCents / 100).toFixed(2) : "",
   );
-  const [invCurrency, setInvCurrency] = useState(shipment.invoice?.currency ?? "EUR");
-  const [fiberReq, setFiberReq] = useState(shipment.invoice?.fiberPaymentRequest ?? "");
+  const [invCurrency, setInvCurrency] = useState(
+    shipment.invoice?.currency ?? "EUR",
+  );
+  const [fiberReq, setFiberReq] = useState(
+    shipment.invoice?.fiberPaymentRequest ?? "",
+  );
 
   const [disputeReason, setDisputeReason] = useState("");
-  const [resolveNote, setResolveNote] = useState("Verified with carrier and warehouse.");
+  const [resolveNote, setResolveNote] = useState(
+    "Verified with carrier and warehouse.",
+  );
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -110,7 +129,36 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
     setInvCurrency(shipment.invoice?.currency ?? shipment.currency);
     setFiberReq(shipment.invoice?.fiberPaymentRequest ?? "");
     setLocalError(null);
-  }, [shipment.id, shipment.deliveryProof?.id, shipment.invoice?.id, shipment.invoice?.updatedAt]);
+  }, [
+    shipment.id,
+    shipment.deliveryProof?.id,
+    shipment.invoice?.id,
+    shipment.invoice?.updatedAt,
+    shipment.currency,
+  ]);
+
+  useEffect(() => {
+    setActiveStep(getRecommendedStep(shipment));
+  }, [
+    shipment.id,
+    shipment.status,
+    shipment.deliveryProof?.id,
+    shipment.invoice?.id,
+    shipment.invoice?.approved,
+  ]);
+
+  const handleCopy = async (key: string, value: string | null | undefined) => {
+    if (!value || typeof navigator === "undefined" || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1500);
+    } catch {
+      // Ignore clipboard failures in restricted contexts
+    }
+  };
 
   const fillSamplePod = () => {
     setCmrNumber(`CMR-RO-RS-${shipment.reference.slice(-4)}`);
@@ -149,7 +197,6 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
   const isUncertain = shipment.status === "PAYMENT_UNCERTAIN";
   const isDisputed = shipment.status === "DISPUTED";
 
-  // 4-point visual match status derived from shared evaluateInvoiceMatch
   const matchEval = shipment.invoice
     ? evaluateInvoiceMatch(shipment, shipment.invoice)
     : null;
@@ -179,7 +226,7 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
     setLocalError(null);
     const cents = Math.round(Number(invAmount) * 100);
     if (!Number.isFinite(cents) || cents <= 0) {
-      setLocalError("Enter a valid positive invoice amount.");
+      setLocalError("Enter a valid positive amount.");
       return;
     }
     try {
@@ -196,579 +243,901 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
     }
   };
 
+  const truncateMiddle = (val: string | null | undefined, start = 14, end = 10) => {
+    if (!val) return "—";
+    if (val.length <= start + end + 3) return val;
+    return `${val.slice(0, start)}…${val.slice(-end)}`;
+  };
+
+  const steps: Array<{
+    num: StepNum;
+    label: string;
+    state: "done" | "error" | "pending";
+  }> = [
+    { num: 1, label: "Order", state: "done" },
+    {
+      num: 2,
+      label: "Delivery (CMR)",
+      state: shipment.deliveryProof ? "done" : "pending",
+    },
+    {
+      num: 3,
+      label: "Invoice",
+      state: invApproved
+        ? "done"
+        : shipment.invoice && !invMatched
+          ? "error"
+          : "pending",
+    },
+    {
+      num: 4,
+      label: "Settlement",
+      state: isPaid
+        ? "done"
+        : isDisputed || shipment.status === "PAYMENT_FAILED"
+          ? "error"
+          : "pending",
+    },
+  ];
+
+  const prePayoutChecks = [
+    {
+      label: "Delivery proof (CMR) recorded",
+      ok: Boolean(shipment.deliveryProof),
+      targetStep: 2 as StepNum,
+      actionLabel: "Add CMR",
+    },
+    {
+      label: "4-point invoice match passed",
+      ok: invMatched,
+      targetStep: 3 as StepNum,
+      actionLabel: shipment.invoice ? "Fix invoice" : "Add invoice",
+    },
+    {
+      label: "Finance approval completed",
+      ok: invApproved,
+      targetStep: 3 as StepNum,
+      actionLabel: "Approve",
+    },
+    {
+      label: "No active dispute hold",
+      ok: !isDisputed,
+      targetStep: null,
+      actionLabel: "",
+    },
+  ];
+
   return (
-    <div className="flex flex-col gap-3.5">
-      <div className={`${CARD_CLASS} grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]`}>
-        <div>
-          <div className="mb-0.5 font-mono text-[0.9em] text-[#566775]">
-            {shipment.reference} · {shipment.id}
+    <div className="space-y-6">
+      {/* Order Header + Minimal Horizontal Step Tabs */}
+      <div className={`${CARD_CLASS} overflow-hidden`}>
+        <div className="flex flex-wrap items-start justify-between gap-4 px-6 pt-6 pb-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-slate-900">
+                {shipment.origin} → {shipment.destination}
+              </h1>
+              <span
+                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[12px] font-medium ${STATUS_BADGE_CLASSES[shipment.status]}`}
+              >
+                {STATUS_LABELS[shipment.status]}
+              </span>
+            </div>
+            <p className="m-0 mt-1.5 text-[13px] text-slate-500">
+              <span className="font-mono text-slate-600">{shipment.reference}</span>
+              {" · "}
+              {shipment.forwarderName} → {shipment.carrierName}
+            </p>
           </div>
-          <h2 className="mt-0 mb-1 text-[18px] font-bold">
-            {shipment.origin} → {shipment.destination}
-          </h2>
-          <p className="m-0 text-[13px] text-[#566775]">
-            {shipment.forwarderName} → <strong>{shipment.carrierName}</strong> ({shipment.carrierCountry})
-          </p>
-        </div>
-        <div className="flex flex-col items-start gap-1.5 sm:items-end sm:text-right">
-          <div>
-            <div className="text-[20px] font-extrabold tabular-nums">
+
+          <div className="text-left sm:text-right">
+            <div className="text-[22px] font-semibold tracking-[-0.02em] tabular-nums text-slate-900">
               {formatCents(shipment.agreedAmountCents, shipment.currency)}
             </div>
-            <div className="font-mono text-[12px] text-[#566775]">
-              Test settlement: {shipment.settlementAmountCkb} Test CKB
+            <div className="mt-0.5 font-mono text-[12px] tabular-nums text-slate-500">
+              {shipment.settlementAmountCkb} Test CKB
             </div>
           </div>
-          <span
-            className={`inline-block rounded-full border px-2.5 py-[3px] text-[11px] font-bold ${STATUS_BADGE_CLASSES[shipment.status]}`}
-          >
-            {STATUS_LABELS[shipment.status]}
-          </span>
         </div>
 
-        {/* 4-step progress strip */}
-        <div
-          className="col-span-full mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-4"
-          aria-label="Shipment workflow progress"
+        <nav
+          className="flex gap-1 overflow-x-auto border-t border-slate-100 px-6"
+          aria-label="Order steps"
         >
-          <div className={STEP_DONE}>1. Transport Order</div>
-          <div className={shipment.deliveryProof ? STEP_DONE : STEP_ACTIVE}>
-            2. CMR / POD Proof
+          {steps.map((st) => {
+            const isActive = activeStep === st.num;
+            return (
+              <button
+                key={st.num}
+                type="button"
+                aria-current={isActive ? "step" : undefined}
+                onClick={() => setActiveStep(st.num)}
+                className={`btn-press relative flex shrink-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-3 py-3.5 text-[13px] font-medium ${
+                  isActive
+                    ? "text-teal-700"
+                    : "text-slate-500 hover:text-slate-900"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold ${
+                    st.state === "done"
+                      ? "bg-emerald-100 text-emerald-700"
+                      : st.state === "error"
+                        ? "bg-rose-100 text-rose-700"
+                        : isActive
+                          ? "bg-teal-700 text-white"
+                          : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {st.state === "done"
+                    ? "✓"
+                    : st.state === "error"
+                      ? "!"
+                      : st.num}
+                </span>
+                <span>{st.label}</span>
+                {isActive && (
+                  <span
+                    className="absolute right-0 bottom-0 left-0 h-[2px] rounded-t bg-teal-700"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Actionable inline alerts only */}
+      {isDisputed && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-6 py-4">
+          <div className="text-[14px] font-semibold text-rose-800">
+            Dispute hold active
           </div>
-          <div
-            className={
-              invApproved ? STEP_DONE : shipment.invoice ? STEP_WARN : STEP_PENDING
-            }
-          >
-            3. Invoice Match &amp; Approval
-          </div>
-          <div
-            className={
-              isPaid
-                ? STEP_DONE
-                : isUncertain
-                  ? STEP_WARN
-                  : isDisputed
-                    ? STEP_BLOCKED
-                    : STEP_PENDING
-            }
-          >
-            4. Automatic Payout
+          <p className="m-0 mt-1 text-[13px] text-rose-700">
+            {shipment.disputeReason}
+          </p>
+          <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
+            <input
+              className={`${INPUT_CLASS} flex-1`}
+              value={resolveNote}
+              onChange={(e) => setResolveNote(e.target.value)}
+              aria-label="Resolution note"
+            />
+            <button
+              type="button"
+              className={BTN_PRIMARY}
+              disabled={busy}
+              onClick={() => onResolveDispute(resolveNote)}
+            >
+              Resolve dispute
+            </button>
           </div>
         </div>
-      </div>
+      )}
 
       {localError && (
         <div
-          className="rounded-[8px] border border-[#e9b1b3] bg-[#fdeeee] px-3 py-2.5 text-[13px] text-[#a3262a]"
+          className="flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] text-rose-700"
           role="alert"
         >
-          {localError}
+          <span>{localError}</span>
+          <button
+            type="button"
+            className="cursor-pointer border-0 bg-transparent px-1 text-[16px] leading-none text-rose-500 hover:text-rose-800"
+            onClick={() => setLocalError(null)}
+            aria-label="Dismiss error"
+          >
+            ×
+          </button>
         </div>
       )}
 
       {feedback && (
         <div
-          className={`rounded-[8px] border px-3 py-2.5 text-[13px] ${
+          className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-[13px] ${
             feedback.ok
-              ? "border-[#a7d7be] bg-[#e8f5ee] text-[#146c43]"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
               : feedback.code === "UNCERTAIN"
-                ? "border-[#efc982] bg-[#fff5e3] text-[#9a5800]"
-                : "border-[#e9b1b3] bg-[#fdeeee] text-[#a3262a]"
+                ? "border-amber-200 bg-amber-50 text-amber-800"
+                : "border-rose-200 bg-rose-50 text-rose-800"
           }`}
           role="status"
+          aria-live="polite"
         >
-          <strong>{feedback.code}:</strong> {feedback.message}
+          <span>
+            <strong className="font-semibold">{feedback.code}:</strong>{" "}
+            {feedback.message}
+          </span>
+          <button
+            type="button"
+            className="cursor-pointer border-0 bg-transparent px-1 text-[16px] leading-none opacity-60 hover:opacity-100"
+            onClick={onDismissFeedback}
+            aria-label="Dismiss notification"
+          >
+            ×
+          </button>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-        {/* Step 2: Delivery Proof */}
-        <div className={CARD_CLASS}>
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="mt-0 mb-1 text-[15px] font-bold">
-                2. Proof of Delivery (CMR / POD)
-              </h3>
-              <p className="m-0 text-[13px] text-[#566775]">
-                Payment stays blocked until delivery is confirmed with CMR/POD reference.
-              </p>
-            </div>
-            {!locked && (
+      {/* Single Focused Step Card */}
+      <div className={CARD_CLASS}>
+        {activeStep === 1 && (
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 px-6 py-5">
+              <div>
+                <h2 className="m-0 text-[16px] font-semibold text-slate-900">
+                  Transport order
+                </h2>
+                <p className="m-0 mt-0.5 text-[13px] text-slate-500">
+                  Commercial terms stored off-chain in local SQLite.
+                </p>
+              </div>
               <button
                 type="button"
-                className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-[#f8fafc] px-[9px] py-1 text-[12px] font-semibold text-[#16222c] transition-colors hover:bg-[#eef2f6]"
-                onClick={fillSamplePod}
+                className={BTN_SECONDARY}
+                onClick={() => setActiveStep(2)}
               >
-                Fill Sample CMR
+                Continue to delivery →
               </button>
-            )}
-          </div>
-          <form onSubmit={handlePodSubmit} className="flex flex-col gap-2.5">
-            <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[#566775]">
-                CMR / POD Number
-              </span>
-              <input
-                required
-                disabled={locked}
-                className={INPUT_CLASS}
-                value={cmrNumber}
-                onChange={(e) => setCmrNumber(e.target.value)}
-                placeholder="CMR-RO-RS-1001"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[#566775]">
-                Delivery Date &amp; Time
-              </span>
-              <input
-                required
-                type="datetime-local"
-                disabled={locked}
-                className={INPUT_CLASS}
-                value={deliveredAt}
-                onChange={(e) => setDeliveredAt(e.target.value)}
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[#566775]">
-                Signed / Received By
-              </span>
-              <input
-                required
-                disabled={locked}
-                className={INPUT_CLASS}
-                value={signedBy}
-                onChange={(e) => setSignedBy(e.target.value)}
-                placeholder="Receiver name & location"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[#566775]">
-                Off-chain Document Hash (optional)
-              </span>
-              <input
-                disabled={locked}
-                className={`${INPUT_CLASS} font-mono`}
-                value={docHash}
-                onChange={(e) => setDocHash(e.target.value)}
-                placeholder="sha256:..."
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[#566775]">
-                Notes (optional)
-              </span>
-              <input
-                disabled={locked}
-                className={INPUT_CLASS}
-                value={podNotes}
-                onChange={(e) => setPodNotes(e.target.value)}
-                placeholder="Pallet count, condition..."
-              />
-            </label>
-            <button
-              type="submit"
-              className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-3.5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#085453] disabled:cursor-not-allowed disabled:opacity-55"
-              disabled={busy || locked}
-            >
-              {shipment.deliveryProof ? "Update Delivery Proof" : "Record CMR / POD"}
-            </button>
-          </form>
-        </div>
-
-        {/* Step 3: Carrier Invoice & Matching */}
-        <div className={CARD_CLASS}>
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="mt-0 mb-1 text-[15px] font-bold">
-                3. Carrier Invoice &amp; 4-Point Match
-              </h3>
-              <p className="m-0 text-[13px] text-[#566775]">
-                Carrier, order reference, amount, and currency must all match before approval.
-              </p>
             </div>
-            {!locked && (
-              <div className="flex flex-wrap items-center gap-2">
+            <dl className="grid grid-cols-1 gap-x-8 gap-y-5 p-6 text-[13px] sm:grid-cols-2">
+              <div>
+                <dt className="text-slate-500">Order reference</dt>
+                <dd className="m-0 mt-1 font-mono font-medium text-slate-900">
+                  {shipment.reference}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Route</dt>
+                <dd className="m-0 mt-1 font-medium text-slate-900">
+                  {shipment.origin} → {shipment.destination}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Forwarder (payer)</dt>
+                <dd className="m-0 mt-1 text-slate-900">
+                  {shipment.forwarderName}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Carrier (payee)</dt>
+                <dd className="m-0 mt-1 text-slate-900">
+                  {shipment.carrierName} ({shipment.carrierCountry})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Agreed amount</dt>
+                <dd className="m-0 mt-1 font-mono font-medium tabular-nums text-slate-900">
+                  {formatCents(shipment.agreedAmountCents, shipment.currency)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Testnet settlement</dt>
+                <dd className="m-0 mt-1 font-mono tabular-nums text-slate-900">
+                  {shipment.settlementAmountCkb} Test CKB (rate {shipment.eurToTestCkbRate})
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+
+        {activeStep === 2 && (
+          <div>
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
+              <div>
+                <h2 className="m-0 text-[16px] font-semibold text-slate-900">
+                  Delivery proof (CMR)
+                </h2>
+                <p className="m-0 mt-0.5 text-[13px] text-slate-500">
+                  Payout remains locked until delivery is confirmed.
+                </p>
+              </div>
+              {!locked && (
                 <button
                   type="button"
-                  className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-[#f8fafc] px-[9px] py-1 text-[12px] font-semibold text-[#16222c] transition-colors hover:bg-[#eef2f6]"
-                  onClick={fillMatchingInvoice}
+                  className={BTN_SECONDARY}
+                  onClick={fillSamplePod}
                 >
-                  Fill Matching
+                  Fill sample
                 </button>
-                <button
-                  type="button"
-                  className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-white/70 px-[9px] py-1 text-[12px] font-semibold text-[#16222c] transition-colors hover:bg-[#f8fafc]"
-                  onClick={fillMismatchedInvoice}
-                >
-                  Fill Mismatched (+€140)
-                </button>
-              </div>
-            )}
-          </div>
-          <form onSubmit={handleInvoiceSubmit} className="flex flex-col gap-2.5">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-semibold text-[#566775]">
-                  Invoice Number
-                </span>
-                <input
-                  required
-                  disabled={locked}
-                  className={INPUT_CLASS}
-                  value={invNumber}
-                  onChange={(e) => setInvNumber(e.target.value)}
-                  placeholder="INV-BRE-1001"
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-semibold text-[#566775]">
-                  Order Reference
-                </span>
-                <input
-                  required
-                  disabled={locked}
-                  className={INPUT_CLASS}
-                  value={invRef}
-                  onChange={(e) => setInvRef(e.target.value)}
-                  placeholder={shipment.reference}
-                />
-              </label>
-            </div>
-            <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-semibold text-[#566775]">
-                Carrier Name on Invoice
-              </span>
-              <input
-                required
-                disabled={locked}
-                className={INPUT_CLASS}
-                value={invCarrier}
-                onChange={(e) => setInvCarrier(e.target.value)}
-                placeholder={shipment.carrierName}
-              />
-            </label>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-semibold text-[#566775]">
-                  Invoice Amount
-                </span>
-                <input
-                  required
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  disabled={locked}
-                  className={INPUT_CLASS}
-                  value={invAmount}
-                  onChange={(e) => setInvAmount(e.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-semibold text-[#566775]">
-                  Currency
-                </span>
-                <select
-                  disabled={locked}
-                  className={INPUT_CLASS}
-                  value={invCurrency}
-                  onChange={(e) => setInvCurrency(e.target.value)}
-                >
-                  <option value="EUR">EUR</option>
-                  <option value="USD">USD</option>
-                  <option value="RON">RON</option>
-                  <option value="RSD">RSD</option>
-                </select>
-              </label>
-            </div>
-            {mode === "FIBER_TESTNET" && !hasCarrierRpc && (
-              <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-semibold text-[#566775]">
-                  Carrier Fiber Testnet Invoice (`fibt...`)
-                </span>
-                <input
-                  disabled={locked}
-                  className={`${INPUT_CLASS} font-mono`}
-                  value={fiberReq}
-                  onChange={(e) => setFiberReq(e.target.value)}
-                  placeholder="fibt1..."
-                />
-              </label>
-            )}
-            <button
-              type="submit"
-              className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-[#f8fafc] px-3.5 py-2 text-[13px] font-semibold text-[#16222c] transition-colors hover:bg-[#eef2f6] disabled:cursor-not-allowed disabled:opacity-55"
-              disabled={busy || locked}
-            >
-              {shipment.invoice ? "Update & Re-Validate Invoice" : "Register & Validate Invoice"}
-            </button>
-          </form>
-
-          {shipment.invoice && (
-            <div className="mt-3 border-t border-[#d9e1e8] pt-3">
-              <div className="flex flex-wrap gap-2">
-                <span
-                  className={`rounded-full px-[9px] py-[3px] text-[12px] font-bold ${
-                    carrierOk
-                      ? "bg-[#e8f5ee] text-[#146c43]"
-                      : "bg-[#fdeeee] text-[#a3262a]"
-                  }`}
-                >
-                  {carrierOk ? "✓" : "✕"} Carrier
-                </span>
-                <span
-                  className={`rounded-full px-[9px] py-[3px] text-[12px] font-bold ${
-                    refOk
-                      ? "bg-[#e8f5ee] text-[#146c43]"
-                      : "bg-[#fdeeee] text-[#a3262a]"
-                  }`}
-                >
-                  {refOk ? "✓" : "✕"} Reference
-                </span>
-                <span
-                  className={`rounded-full px-[9px] py-[3px] text-[12px] font-bold ${
-                    amountOk
-                      ? "bg-[#e8f5ee] text-[#146c43]"
-                      : "bg-[#fdeeee] text-[#a3262a]"
-                  }`}
-                >
-                  {amountOk ? "✓" : "✕"} Amount
-                </span>
-                <span
-                  className={`rounded-full px-[9px] py-[3px] text-[12px] font-bold ${
-                    currencyOk
-                      ? "bg-[#e8f5ee] text-[#146c43]"
-                      : "bg-[#fdeeee] text-[#a3262a]"
-                  }`}
-                >
-                  {currencyOk ? "✓" : "✕"} Currency
-                </span>
-              </div>
-              {shipment.invoice.mismatchReasons.length > 0 && (
-                <ul className="mt-1.5 mb-0 list-disc pl-[18px] text-[13px] text-[#a3262a]">
-                  {shipment.invoice.mismatchReasons.map((r) => (
-                    <li key={r}>{r}</li>
-                  ))}
-                </ul>
               )}
-              <div className="mt-2.5">
-                {invApproved ? (
-                  <div className="text-[12px] text-[#146c43]">
-                    ✓ Approved by <strong>{shipment.invoice.approvedBy}</strong> at{" "}
-                    {shipment.invoice.approvedAt}
+            </div>
+
+            {locked && shipment.deliveryProof ? (
+              <dl className="grid grid-cols-1 gap-x-8 gap-y-5 p-6 text-[13px] sm:grid-cols-2">
+                <div>
+                  <dt className="text-slate-500">CMR number</dt>
+                  <dd className="m-0 mt-1 font-mono font-medium text-slate-900">
+                    {shipment.deliveryProof.cmrNumber}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Delivered at</dt>
+                  <dd className="m-0 mt-1 text-slate-900">
+                    {new Date(shipment.deliveryProof.deliveredAt).toLocaleString()}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Received by</dt>
+                  <dd className="m-0 mt-1 text-slate-900">
+                    {shipment.deliveryProof.signedBy}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Document hash</dt>
+                  <dd className="m-0 mt-1 break-all font-mono text-[12px] text-slate-700">
+                    {shipment.deliveryProof.documentHash ?? "—"}
+                  </dd>
+                </div>
+                {shipment.deliveryProof.notes && (
+                  <div className="sm:col-span-2">
+                    <dt className="text-slate-500">Notes</dt>
+                    <dd className="m-0 mt-1 text-slate-900">
+                      {shipment.deliveryProof.notes}
+                    </dd>
                   </div>
-                ) : (
+                )}
+              </dl>
+            ) : (
+              <form onSubmit={handlePodSubmit} className="p-6">
+                <div className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLASS}>CMR / POD number</span>
+                    <input
+                      required
+                      className={`${INPUT_CLASS} font-mono`}
+                      value={cmrNumber}
+                      onChange={(e) => setCmrNumber(e.target.value)}
+                      placeholder="CMR-RO-RS-1001"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLASS}>Delivered at</span>
+                    <input
+                      required
+                      type="datetime-local"
+                      className={INPUT_CLASS}
+                      value={deliveredAt}
+                      onChange={(e) => setDeliveredAt(e.target.value)}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLASS}>Received by</span>
+                    <input
+                      required
+                      className={INPUT_CLASS}
+                      value={signedBy}
+                      onChange={(e) => setSignedBy(e.target.value)}
+                      placeholder="Receiver name & location"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLASS}>Document hash (optional)</span>
+                    <input
+                      className={`${INPUT_CLASS} font-mono`}
+                      value={docHash}
+                      onChange={(e) => setDocHash(e.target.value)}
+                      placeholder="sha256:..."
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5 sm:col-span-2">
+                    <span className={LABEL_CLASS}>Notes (optional)</span>
+                    <input
+                      className={INPUT_CLASS}
+                      value={podNotes}
+                      onChange={(e) => setPodNotes(e.target.value)}
+                      placeholder="Pallet count, condition..."
+                    />
+                  </label>
+                </div>
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
                   <button
                     type="button"
-                    className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-3.5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#085453] disabled:cursor-not-allowed disabled:opacity-55"
-                    disabled={busy || !invMatched || locked}
-                    onClick={onApproveInvoice}
+                    className={BTN_GHOST}
+                    onClick={() => setActiveStep(3)}
                   >
-                    {shipment.deliveryProof && !isDisputed
-                      ? "Approve Invoice & Auto-Pay"
-                      : "Approve Invoice"}
+                    Skip to invoice →
                   </button>
+                  <button type="submit" className={BTN_PRIMARY} disabled={busy}>
+                    {shipment.deliveryProof
+                      ? "Update delivery proof"
+                      : "Save delivery proof"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
+        {activeStep === 3 && (
+          <div>
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 px-6 py-5">
+              <div>
+                <h2 className="m-0 text-[16px] font-semibold text-slate-900">
+                  Carrier invoice
+                </h2>
+                <p className="m-0 mt-0.5 text-[13px] text-slate-500">
+                  Matches carrier, reference, amount, and currency before payout.
+                </p>
+              </div>
+              {!locked && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={BTN_SECONDARY}
+                    onClick={fillMatchingInvoice}
+                  >
+                    Fill matching
+                  </button>
+                  <button
+                    type="button"
+                    className={BTN_SECONDARY}
+                    onClick={fillMismatchedInvoice}
+                  >
+                    Test mismatch
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {locked && shipment.invoice ? (
+              <dl className="grid grid-cols-1 gap-x-8 gap-y-5 p-6 text-[13px] sm:grid-cols-2">
+                <div>
+                  <dt className="text-slate-500">Invoice number</dt>
+                  <dd className="m-0 mt-1 font-mono font-medium text-slate-900">
+                    {shipment.invoice.invoiceNumber}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Order reference</dt>
+                  <dd className="m-0 mt-1 font-mono text-slate-900">
+                    {shipment.invoice.orderReference}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Carrier</dt>
+                  <dd className="m-0 mt-1 text-slate-900">
+                    {shipment.invoice.carrierName}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Amount</dt>
+                  <dd className="m-0 mt-1 font-mono font-medium tabular-nums text-slate-900">
+                    {formatCents(shipment.invoice.amountCents, shipment.invoice.currency)}
+                  </dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="text-slate-500">Approval</dt>
+                  <dd className="m-0 mt-1 text-slate-900">
+                    Matched · Approved by {shipment.invoice.approvedBy} on{" "}
+                    {shipment.invoice.approvedAt
+                      ? new Date(shipment.invoice.approvedAt).toLocaleString()
+                      : "—"}
+                  </dd>
+                </div>
+              </dl>
+            ) : (
+              <div className="p-6">
+                <form onSubmit={handleInvoiceSubmit}>
+                  <div className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1.5">
+                      <span className={LABEL_CLASS}>Invoice number</span>
+                      <input
+                        required
+                        className={`${INPUT_CLASS} font-mono`}
+                        value={invNumber}
+                        onChange={(e) => setInvNumber(e.target.value)}
+                        placeholder="INV-BRE-1001"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={LABEL_CLASS}>Order reference</span>
+                      <input
+                        required
+                        className={`${INPUT_CLASS} font-mono`}
+                        value={invRef}
+                        onChange={(e) => setInvRef(e.target.value)}
+                        placeholder={shipment.reference}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1.5 sm:col-span-2">
+                      <span className={LABEL_CLASS}>Carrier name</span>
+                      <input
+                        required
+                        className={INPUT_CLASS}
+                        value={invCarrier}
+                        onChange={(e) => setInvCarrier(e.target.value)}
+                        placeholder={shipment.carrierName}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={LABEL_CLASS}>Amount</span>
+                      <input
+                        required
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        className={`${INPUT_CLASS} tabular-nums`}
+                        value={invAmount}
+                        onChange={(e) => setInvAmount(e.target.value)}
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={LABEL_CLASS}>Currency</span>
+                      <select
+                        className={INPUT_CLASS}
+                        value={invCurrency}
+                        onChange={(e) => setInvCurrency(e.target.value)}
+                      >
+                        <option value="EUR">EUR</option>
+                        <option value="USD">USD</option>
+                        <option value="RON">RON</option>
+                        <option value="RSD">RSD</option>
+                      </select>
+                    </label>
+                    {!hasCarrierRpc && (
+                      <label className="flex flex-col gap-1.5 sm:col-span-2">
+                        <span className={LABEL_CLASS}>
+                          Carrier Fiber testnet invoice (fibt...)
+                        </span>
+                        <input
+                          className={`${INPUT_CLASS} font-mono`}
+                          value={fiberReq}
+                          onChange={(e) => setFiberReq(e.target.value)}
+                          placeholder="fibt1..."
+                        />
+                      </label>
+                    )}
+                  </div>
+                  <div className="mt-5 flex justify-end">
+                    <button
+                      type="submit"
+                      className={invMatched && !invApproved ? BTN_SECONDARY : BTN_PRIMARY}
+                      disabled={busy}
+                    >
+                      {shipment.invoice ? "Update & re-validate" : "Validate invoice"}
+                    </button>
+                  </div>
+                </form>
+
+                {shipment.invoice && (
+                  <div className="mt-6 border-t border-slate-100 pt-5">
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
+                      {[
+                        { label: "Carrier", ok: carrierOk },
+                        { label: "Reference", ok: refOk },
+                        { label: "Amount", ok: amountOk },
+                        { label: "Currency", ok: currencyOk },
+                      ].map((check) => (
+                        <span
+                          key={check.label}
+                          className={`inline-flex items-center gap-1.5 font-medium ${
+                            check.ok ? "text-emerald-700" : "text-rose-700"
+                          }`}
+                        >
+                          <span aria-hidden="true">{check.ok ? "✓" : "✕"}</span>
+                          {check.label}
+                        </span>
+                      ))}
+                    </div>
+
+                    {shipment.invoice.mismatchReasons.length > 0 && (
+                      <ul className="mt-3 mb-0 list-disc space-y-1 pl-5 text-[13px] text-rose-700">
+                        {shipment.invoice.mismatchReasons.map((r) => (
+                          <li key={r}>{r}</li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                      {invApproved ? (
+                        <span className="text-[13px] font-medium text-emerald-700">
+                          Approved by {shipment.invoice.approvedBy}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-[13px] text-slate-500">
+                            {invMatched
+                              ? shipment.deliveryProof && !isDisputed
+                                ? "All checks pass. Approving triggers payout immediately."
+                                : "Match passed. Payout fires once CMR and disputes clear."
+                              : "Resolve mismatches to enable approval."}
+                          </span>
+                          <button
+                            type="button"
+                            className={BTN_PRIMARY}
+                            disabled={busy || !invMatched}
+                            onClick={onApproveInvoice}
+                          >
+                            {shipment.deliveryProof && !isDisputed
+                              ? "Approve & auto-pay"
+                              : "Approve invoice"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Step 4: Payment, Controls & Dispute Hold */}
-      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-        <div className={CARD_CLASS}>
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="mt-0 mb-1 text-[15px] font-bold">
-                4. Payment Settlement &amp; Safety
-              </h3>
-              <p className="m-0 text-[13px] text-[#566775]">
-                Automatically fires once CMR/POD, invoice match, and approval are all met.
-              </p>
-            </div>
-            <a
-              className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-[#f8fafc] px-[9px] py-1 text-[12px] font-semibold text-[#16222c] no-underline transition-colors hover:bg-[#eef2f6]"
-              href={`/api/shipments/${encodeURIComponent(shipment.id)}/accountant.csv`}
-            >
-              Download Shipment CSV
-            </a>
+            )}
           </div>
+        )}
 
-          {shipment.blockingReasons.length > 0 && !isPaid && (
-            <div className="mb-3 rounded-[8px] border border-[#efc982] bg-[#fff5e3] px-3 py-2.5 text-[13px] text-[#9a5800]">
-              <strong>Currently blocked from payout:</strong>
-              <ul className="mt-1.5 mb-0 list-disc pl-[18px]">
-                {shipment.blockingReasons.map((r) => (
-                  <li key={r}>{r}</li>
-                ))}
-              </ul>
+        {activeStep === 4 && (
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 px-6 py-5">
+              <div>
+                <h2 className="m-0 text-[16px] font-semibold text-slate-900">
+                  Settlement
+                </h2>
+                <p className="m-0 mt-0.5 text-[13px] text-slate-500">
+                  Enforces a single payout per transport order.
+                </p>
+              </div>
+              <a
+                className={BTN_SECONDARY}
+                href={`/api/shipments/${encodeURIComponent(shipment.id)}/accountant.csv`}
+              >
+                Download CSV
+              </a>
             </div>
-          )}
 
-          {shipment.latestPayment && (
-            <div className="flex flex-col gap-1.5 rounded-[8px] border border-[#d9e1e8] bg-[#f8fafc] p-2.5">
-              <div className="flex justify-between gap-3 text-[12px]">
-                <span>Payment ID</span>
-                <strong className="font-mono text-[0.9em]">
-                  {shipment.latestPayment.id}
-                </strong>
-              </div>
-              <div className="flex justify-between gap-3 text-[12px]">
-                <span>Mode</span>
-                <strong>{shipment.latestPayment.mode}</strong>
-              </div>
-              <div className="flex justify-between gap-3 text-[12px]">
-                <span>Asset Label</span>
-                <strong>{shipment.latestPayment.settlementAssetLabel}</strong>
-              </div>
-              <div className="flex justify-between gap-3 text-[12px]">
-                <span>Status</span>
-                <strong
-                  className={PAYMENT_STATUS_TEXT_CLASSES[shipment.latestPayment.status]}
-                >
-                  {shipment.latestPayment.status}
-                </strong>
-              </div>
-              <div className="flex justify-between gap-3 text-[12px]">
-                <span>Settlement Amount</span>
-                <strong className="font-mono text-[0.9em]">
-                  {shipment.latestPayment.settlementAmountCkb} Test CKB (
-                  {shipment.latestPayment.settlementAmountShannons} shannons)
-                </strong>
-              </div>
-              {shipment.latestPayment.failureReason && (
-                <div className="flex justify-between gap-3 text-[12px]">
-                  <span>Reason</span>
-                  <span>{shipment.latestPayment.failureReason}</span>
+            <div className="p-6">
+              {isPaid && shipment.latestPayment ? (
+                <div>
+                  <div className="flex flex-wrap items-end justify-between gap-4 pb-5">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[12px] font-medium text-emerald-700">
+                        ✓ Paid off-chain
+                      </span>
+                      <div className="mt-2 text-[28px] font-semibold tracking-[-0.025em] tabular-nums text-slate-900">
+                        {formatCents(
+                          shipment.latestPayment.commercialAmountCents,
+                          shipment.latestPayment.commercialCurrency,
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-left sm:text-right">
+                      <div className="font-mono text-[15px] font-medium tabular-nums text-slate-900">
+                        {shipment.latestPayment.settlementAmountCkb} Test CKB
+                      </div>
+                      <div className="text-[12px] text-slate-500">
+                        Network fee: {shipment.latestPayment.fiberFeeShannons ?? "0"} shannons
+                      </div>
+                    </div>
+                  </div>
+
+                  <dl className="divide-y divide-slate-100 border-t border-b border-slate-100 text-[13px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+                      <dt className="text-slate-500">Payment ID</dt>
+                      <dd className="m-0 font-mono text-slate-900">
+                        {shipment.latestPayment.id}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+                      <dt className="text-slate-500">Settled</dt>
+                      <dd className="m-0 text-slate-900">
+                        {shipment.latestPayment.settledAt
+                          ? new Date(shipment.latestPayment.settledAt).toLocaleString()
+                          : "—"}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+                      <dt className="text-slate-500">Payment hash</dt>
+                      <dd className="m-0 flex items-center gap-2">
+                        <span
+                          className="font-mono text-[12px] text-slate-800"
+                          title={shipment.latestPayment.fiberPaymentHash ?? undefined}
+                        >
+                          {truncateMiddle(shipment.latestPayment.fiberPaymentHash)}
+                        </span>
+                        {shipment.latestPayment.fiberPaymentHash && (
+                          <button
+                            type="button"
+                            className={BTN_GHOST}
+                            onClick={() =>
+                              void handleCopy(
+                                "hash",
+                                shipment.latestPayment?.fiberPaymentHash,
+                              )
+                            }
+                          >
+                            {copiedKey === "hash" ? "Copied" : "Copy"}
+                          </button>
+                        )}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+                      <dt className="text-slate-500">Preimage</dt>
+                      <dd className="m-0 flex items-center gap-2">
+                        <span
+                          className="font-mono text-[12px] text-slate-800"
+                          title={shipment.latestPayment.fiberPaymentPreimage ?? undefined}
+                        >
+                          {truncateMiddle(shipment.latestPayment.fiberPaymentPreimage)}
+                        </span>
+                        {shipment.latestPayment.fiberPaymentPreimage && (
+                          <button
+                            type="button"
+                            className={BTN_GHOST}
+                            onClick={() =>
+                              void handleCopy(
+                                "preimage",
+                                shipment.latestPayment?.fiberPaymentPreimage,
+                              )
+                            }
+                          >
+                            {copiedKey === "preimage" ? "Copied" : "Copy"}
+                          </button>
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[12px] text-slate-500">
+                      Privacy: 0 commercial fields included in the Fiber invoice.
+                    </span>
+                    <button
+                      type="button"
+                      className={BTN_SECONDARY}
+                      disabled={busy}
+                      onClick={onTriggerPayment}
+                    >
+                      Test duplicate guard
+                    </button>
+                  </div>
+                </div>
+              ) : isUncertain && shipment.latestPayment ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-5">
+                  <div className="text-[14px] font-semibold text-amber-900">
+                    Payment status uncertain
+                  </div>
+                  <p className="m-0 mt-1 text-[13px] text-amber-800">
+                    {shipment.latestPayment.failureReason ??
+                      "Reconcile by payment hash to check outcome without sending twice."}
+                  </p>
+                  <div className="mt-4">
+                    <button
+                      type="button"
+                      className={BTN_PRIMARY}
+                      disabled={busy}
+                      onClick={onReconcile}
+                    >
+                      Reconcile payment
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <ul className="m-0 list-none divide-y divide-slate-100 p-0">
+                    {prePayoutChecks.map((check) => (
+                      <li
+                        key={check.label}
+                        className="flex flex-wrap items-center justify-between gap-2 py-3 text-[13px]"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <span
+                            className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold ${
+                              check.ok
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-slate-100 text-slate-400"
+                            }`}
+                          >
+                            {check.ok ? "✓" : "·"}
+                          </span>
+                          <span
+                            className={check.ok ? "text-slate-900" : "text-slate-500"}
+                          >
+                            {check.label}
+                          </span>
+                        </span>
+                        {!check.ok && check.targetStep && (
+                          <button
+                            type="button"
+                            className={BTN_GHOST}
+                            onClick={() => setActiveStep(check.targetStep)}
+                          >
+                            {check.actionLabel} →
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+
+                  {shipment.latestPayment?.failureReason && (
+                    <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] text-rose-700">
+                      {shipment.latestPayment.failureReason}
+                    </div>
+                  )}
+
+                  <div className="mt-5 flex justify-end border-t border-slate-100 pt-5">
+                    <button
+                      type="button"
+                      className={BTN_PRIMARY}
+                      disabled={busy}
+                      onClick={onTriggerPayment}
+                    >
+                      Trigger payment
+                    </button>
+                  </div>
                 </div>
               )}
 
-              <details className="mt-1.5 text-[12px]">
-                <summary className="cursor-pointer font-semibold text-[#0b6e6d]">
-                  Technical &amp; Privacy Details (Fiber RPC)
-                </summary>
-                <div className="mt-1.5 flex flex-col gap-1 break-all rounded-[6px] border border-[#d9e1e8] bg-white p-2 font-mono text-[0.9em]">
-                  <div>payment_hash: {shipment.latestPayment.fiberPaymentHash ?? "—"}</div>
-                  <div>payment_preimage: {shipment.latestPayment.fiberPaymentPreimage ?? "—"}</div>
-                  <div>fee_shannons: {shipment.latestPayment.fiberFeeShannons ?? "—"}</div>
-                  <div>invoice_address: {shipment.latestPayment.fiberInvoiceAddress ?? "—"}</div>
-                  <div className="mt-1 font-sans font-semibold text-[#146c43]">
-                    Privacy check: 0 commercial fields placed in Fiber invoice description
-                    (names, route, invoice #, CMR #, and EUR amount remain strictly off-chain).
-                  </div>
+              {shipment.latestPayment && (
+                <div className="mt-4 border-t border-slate-100 pt-4">
+                  <details className="disclosure">
+                    <summary className="text-[12px] font-medium text-slate-500 hover:text-slate-900">
+                      Technical details (Fiber RPC)
+                    </summary>
+                    <div className="mt-3 space-y-1.5 break-all rounded-lg bg-slate-50 p-3.5 font-mono text-[11px] text-slate-600">
+                      <div>asset: {shipment.latestPayment.settlementAssetLabel}</div>
+                      <div>shannons: {shipment.latestPayment.settlementAmountShannons}</div>
+                      <div>hash: {shipment.latestPayment.fiberPaymentHash ?? "—"}</div>
+                      <div>preimage: {shipment.latestPayment.fiberPaymentPreimage ?? "—"}</div>
+                      <div>invoice: {shipment.latestPayment.fiberInvoiceAddress ?? "—"}</div>
+                    </div>
+                  </details>
                 </div>
-              </details>
+              )}
             </div>
-          )}
-
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            {isUncertain && (
-              <button
-                type="button"
-                className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-3.5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#085453] disabled:cursor-not-allowed disabled:opacity-55"
-                disabled={busy}
-                onClick={onReconcile}
-              >
-                Reconcile Payment Status (No Re-send)
-              </button>
-            )}
-            <button
-              type="button"
-              className={`inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] px-3.5 py-2 text-[13px] font-semibold text-[#16222c] transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
-                isPaid
-                  ? "bg-white/70 hover:bg-[#f8fafc]"
-                  : "bg-[#f8fafc] hover:bg-[#eef2f6]"
-              }`}
-              disabled={busy}
-              onClick={onTriggerPayment}
-            >
-              {isPaid ? "Test Duplicate Payment Guard" : "Trigger / Retry Payment"}
-            </button>
           </div>
-        </div>
-
-        {/* Dispute Hold Panel */}
-        <div className={CARD_CLASS}>
-          <h3 className="mt-0 mb-1 text-[15px] font-bold">Dispute Hold</h3>
-          <p className="mt-0 mb-3 text-[13px] text-[#566775]">
-            Pause payout immediately if cargo is damaged, short-delivered, or terms are contested.
-          </p>
-          {isDisputed ? (
-            <div className="flex flex-col gap-2.5">
-              <div className="rounded-[8px] border border-[#e9b1b3] bg-[#fdeeee] px-3 py-2.5 text-[13px] text-[#a3262a]">
-                <strong>Active Dispute:</strong> {shipment.disputeReason}
-              </div>
-              <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-semibold text-[#566775]">
-                  Resolution Note
-                </span>
-                <input
-                  className={INPUT_CLASS}
-                  value={resolveNote}
-                  onChange={(e) => setResolveNote(e.target.value)}
-                />
-              </label>
-              <button
-                type="button"
-                className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#c1ccd6] bg-[#f8fafc] px-3.5 py-2 text-[13px] font-semibold text-[#16222c] transition-colors hover:bg-[#eef2f6] disabled:cursor-not-allowed disabled:opacity-55"
-                disabled={busy}
-                onClick={() => onResolveDispute(resolveNote)}
-              >
-                Resolve Dispute
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-[12px] font-semibold text-[#566775]">
-                  Reason for Dispute Hold
-                </span>
-                <input
-                  disabled={isPaid}
-                  className={INPUT_CLASS}
-                  value={disputeReason}
-                  onChange={(e) => setDisputeReason(e.target.value)}
-                  placeholder="e.g., Damaged pallet reported at Belgrade dock"
-                />
-              </label>
-              <button
-                type="button"
-                className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#e9b1b3] bg-[#fdeeee] px-3.5 py-2 text-[13px] font-semibold text-[#a3262a] transition-colors hover:bg-[#fbdcdc] disabled:cursor-not-allowed disabled:opacity-55"
-                disabled={busy || isPaid || !disputeReason.trim()}
-                onClick={async () => {
-                  await onRaiseDispute(disputeReason);
-                  setDisputeReason("");
-                }}
-              >
-                Raise Dispute (Block Payment)
-              </button>
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Audit Log */}
-      <div className={CARD_CLASS}>
-        <h3 className="mt-0 mb-1 text-[15px] font-bold">Audit Trail</h3>
-        <div className="mt-2 flex flex-col gap-1.5">
-          {shipment.auditEvents.map((ev) => (
-            <div
-              key={ev.id}
-              className="grid grid-cols-1 gap-0.5 rounded-[6px] bg-[#f8fafc] px-2 py-1.5 text-[12px] md:grid-cols-[165px_210px_1fr] md:gap-2.5"
-            >
-              <span className="font-mono text-[0.9em] text-[#566775]">
-                {new Date(ev.createdAt).toLocaleString()}
-              </span>
-              <span className="font-mono text-[0.9em] font-bold text-[#085453]">
-                {ev.eventType}
-              </span>
-              <span>{ev.summary}</span>
+      {/* Subtle collapsible secondary actions */}
+      <div className={`${CARD_CLASS} divide-y divide-slate-100`}>
+        <div className="px-6 py-3.5">
+          <details className="disclosure w-full">
+            <summary className="text-[13px] font-medium text-slate-600 hover:text-slate-900">
+              Activity log ({shipment.auditEvents.length})
+            </summary>
+            <div className="mt-3 divide-y divide-slate-100 border-t border-slate-100">
+              {shipment.auditEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="grid grid-cols-1 gap-1 py-2.5 text-[12px] sm:grid-cols-[160px_1fr]"
+                >
+                  <span className="tabular-nums text-slate-400">
+                    {new Date(ev.createdAt).toLocaleString()}
+                  </span>
+                  <span className="text-slate-700">{ev.summary}</span>
+                </div>
+              ))}
             </div>
-          ))}
+          </details>
         </div>
+
+        {!isDisputed && !isPaid && (
+          <div className="px-6 py-3.5">
+            <details className="disclosure w-full">
+              <summary className="text-[13px] font-medium text-slate-600 hover:text-slate-900">
+                Raise dispute hold
+              </summary>
+              <div className="mt-3 flex flex-col gap-2.5 border-t border-slate-100 pt-3 sm:flex-row">
+                <input
+                  className={`${INPUT_CLASS} flex-1`}
+                  value={disputeReason}
+                  onChange={(e) => setDisputeReason(e.target.value)}
+                  placeholder="Reason (e.g., damaged pallet at delivery)"
+                  aria-label="Reason for dispute hold"
+                />
+                <button
+                  type="button"
+                  className={BTN_DANGER}
+                  disabled={busy || !disputeReason.trim()}
+                  onClick={async () => {
+                    await onRaiseDispute(disputeReason);
+                    setDisputeReason("");
+                  }}
+                >
+                  Hold payment
+                </button>
+              </div>
+            </details>
+          </div>
+        )}
       </div>
     </div>
   );

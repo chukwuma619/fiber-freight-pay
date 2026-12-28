@@ -5,38 +5,38 @@ import type {
   AppConfigDTO,
   CreateShipmentInput,
   PaymentAttemptResult,
-  PaymentMode,
   RecordPodInput,
   RegisterInvoiceInput,
   ShipmentDTO,
 } from "@fiber-freight/shared";
+import { formatCents } from "@fiber-freight/shared";
 import * as api from "../lib/api";
+import {
+  CARD_CLASS,
+  STATUS_DOT_CLASSES,
+  STATUS_LABELS,
+} from "../lib/ui";
 import { AccountantPanel } from "./AccountantPanel";
 import { ModeBanner } from "./ModeBanner";
 import { NewShipmentForm } from "./NewShipmentForm";
 import { ShipmentDetail } from "./ShipmentDetail";
 
-const STATUS_DOT_CLASSES: Record<ShipmentDTO["status"], string> = {
-  REGISTERED: "bg-[#c1ccd6]",
-  DELIVERED: "bg-[#0b6e6d]",
-  DISPUTED: "bg-[#a3262a]",
-  PAYMENT_UNCERTAIN: "bg-[#9a5800]",
-  PAYMENT_FAILED: "bg-[#a3262a]",
-  PAID: "bg-[#146c43]",
-};
-
 export const FreightPayApp: React.FC = () => {
   const [config, setConfig] = useState<AppConfigDTO | null>(null);
   const [shipments, setShipments] = useState<ShipmentDTO[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tab, setTab] = useState<"workflow" | "accountant">("workflow");
+  const [tab, setTab] = useState<"orders" | "ledger">("orders");
+  const [showNetwork, setShowNetwork] = useState(false);
   const [busy, setBusy] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<PaymentAttemptResult | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [cfg, list] = await Promise.all([api.fetchConfig(), api.fetchShipments()]);
+      const [cfg, list] = await Promise.all([
+        api.fetchConfig(),
+        api.fetchShipments(),
+      ]);
       setConfig(cfg);
       setShipments(list);
       setSelectedId((prev) => {
@@ -44,6 +44,9 @@ export const FreightPayApp: React.FC = () => {
         return list[0]?.id ?? null;
       });
       setBannerError(null);
+      if (cfg.railStatus.error) {
+        setShowNetwork(true);
+      }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
     }
@@ -75,26 +78,11 @@ export const FreightPayApp: React.FC = () => {
     }
   };
 
-  const handleSwitchMode = (mode: PaymentMode) =>
-    withBusy(async () => {
-      setConfig(await api.switchMode(mode));
-      setFeedback(null);
-    });
-
-  const handleTopUp = (ckb: number) =>
-    withBusy(async () => {
-      setConfig(await api.topUpSimBalance(ckb));
-    });
-
-  const handleSetLowBalance = () =>
-    withBusy(async () => {
-      setConfig(await api.setSimBalance(1));
-    });
-
-  const handleToggleTimeout = (enabled: boolean, outcome: "Success" | "Failed") =>
-    withBusy(async () => {
-      setConfig(await api.setSimTimeout(enabled, outcome));
-    });
+  const startNewOrder = () => {
+    setTab("orders");
+    setSelectedId(null);
+    setFeedback(null);
+  };
 
   const handleCreateShipment = async (input: CreateShipmentInput) => {
     setBusy(true);
@@ -103,7 +91,7 @@ export const FreightPayApp: React.FC = () => {
       const created = await api.createShipment(input);
       upsertShipment(created);
       setSelectedId(created.id);
-      setTab("workflow");
+      setTab("orders");
     } finally {
       setBusy(false);
     }
@@ -184,147 +172,191 @@ export const FreightPayApp: React.FC = () => {
     });
   };
 
+  const healthy = config?.railStatus.healthy ?? false;
+  const forwarderBal =
+    config?.railStatus.forwarderNode?.readyLocalBalanceCkb ?? "0";
+  const carrierBal =
+    config?.railStatus.carrierNode?.readyLocalBalanceCkb ?? null;
+
   return (
-    <div className="mx-auto max-w-[1280px] px-6 pt-5 pb-12">
-      <header className="mb-4 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#0b6e6d]">
-            Private Local Prototype · v1
+    <div className="min-h-screen bg-[#f8fafc]">
+      {/* Clean single-row top navigation bar */}
+      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
+          <div className="flex items-center gap-6">
+            <div className="flex items-center gap-2.5">
+              <span className="text-[16px] font-semibold tracking-[-0.015em] text-slate-900">
+                Fiber Freight
+              </span>
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                Testnet
+              </span>
+            </div>
+
+            <nav className="flex items-center gap-1" aria-label="Primary">
+              <button
+                type="button"
+                className={`btn-press cursor-pointer rounded-lg px-3 py-1.5 text-[13px] font-medium ${
+                  tab === "orders"
+                    ? "bg-slate-100 text-slate-900"
+                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+                onClick={() => setTab("orders")}
+              >
+                Orders
+              </button>
+              <button
+                type="button"
+                className={`btn-press cursor-pointer rounded-lg px-3 py-1.5 text-[13px] font-medium ${
+                  tab === "ledger"
+                    ? "bg-slate-100 text-slate-900"
+                    : "text-slate-500 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+                onClick={() => setTab("ledger")}
+              >
+                Ledger
+              </button>
+            </nav>
           </div>
-          <h1 className="mt-0.5 mb-1 text-[24px] font-bold tracking-[-0.02em] text-[#16222c]">
-            Fiber Freight Payments
-          </h1>
-          <p className="m-0 max-w-[680px] text-[#566775]">
-            Automated transport order matching, delivery-triggered payouts, and accountant-ready records (Bucharest → Belgrade pilot scenario).
-          </p>
+
+          {config && (
+            <button
+              type="button"
+              className={`btn-press inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[12px] font-medium tabular-nums ${
+                showNetwork
+                  ? "border-slate-300 bg-slate-100 text-slate-900"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+              onClick={() => setShowNetwork((prev) => !prev)}
+              aria-expanded={showNetwork}
+              title="View Fiber testnet node details"
+            >
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  healthy ? "bg-emerald-500" : "bg-rose-500"
+                }`}
+              />
+              <span className="font-mono">
+                {forwarderBal}
+                {carrierBal !== null ? ` → ${carrierBal}` : ""} CKB
+              </span>
+            </button>
+          )}
         </div>
-        <nav
-          className="flex gap-1.5 rounded-[9px] border border-[#d9e1e8] bg-white p-1"
-          aria-label="Primary view"
-        >
-          <button
-            type="button"
-            className={`cursor-pointer rounded-[6px] border-0 px-3.5 py-[7px] font-semibold transition-colors ${
-              tab === "workflow"
-                ? "bg-[#0b6e6d] text-white"
-                : "bg-transparent text-[#566775] hover:bg-[#f4f6f8]"
-            }`}
-            onClick={() => setTab("workflow")}
-          >
-            Shipments &amp; Workflow ({shipments.length})
-          </button>
-          <button
-            type="button"
-            className={`cursor-pointer rounded-[6px] border-0 px-3.5 py-[7px] font-semibold transition-colors ${
-              tab === "accountant"
-                ? "bg-[#0b6e6d] text-white"
-                : "bg-transparent text-[#566775] hover:bg-[#f4f6f8]"
-            }`}
-            onClick={() => setTab("accountant")}
-          >
-            Accountant Ledger &amp; Scope
-          </button>
-        </nav>
       </header>
 
-      {config && (
+      {/* On-demand Network Details drawer */}
+      {config && showNetwork && (
         <ModeBanner
           config={config}
           busy={busy}
-          onSwitchMode={handleSwitchMode}
-          onTopUp={handleTopUp}
-          onSetLowBalance={handleSetLowBalance}
-          onToggleTimeout={handleToggleTimeout}
           onRefresh={() => void loadAll()}
+          onClose={() => setShowNetwork(false)}
         />
       )}
 
-      {bannerError && (
-        <div
-          className="mb-4 rounded-[8px] border border-[#e9b1b3] bg-[#fdeeee] px-3 py-2.5 text-[13px] text-[#a3262a]"
-          role="alert"
-        >
-          {bannerError}
-        </div>
-      )}
+      <main className="mx-auto max-w-6xl px-6 py-8">
+        {bannerError && (
+          <div
+            className="mb-6 flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] text-rose-700"
+            role="alert"
+          >
+            <span>{bannerError}</span>
+            <button
+              type="button"
+              className="cursor-pointer border-0 bg-transparent px-1 text-[16px] leading-none text-rose-500 hover:text-rose-800"
+              onClick={() => setBannerError(null)}
+              aria-label="Dismiss error"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
-      <main>
-        {tab === "accountant" ? (
+        {tab === "ledger" ? (
           <AccountantPanel
             shipments={shipments}
             onSelect={(id) => {
               setSelectedId(id);
-              setTab("workflow");
+              setTab("orders");
               setFeedback(null);
             }}
           />
         ) : (
-          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[270px_1fr]">
-            <aside>
-              <div className="rounded-[10px] border border-[#d9e1e8] bg-white p-4 shadow-[0_1px_2px_rgba(16,28,38,0.05)]">
-                <div className="mb-2.5 flex items-center justify-between font-bold">
-                  <span>Transport Orders</span>
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[280px_1fr]">
+            {/* Clean Orders Sidebar */}
+            <aside aria-label="Transport orders">
+              <div className={`${CARD_CLASS} overflow-hidden`}>
+                <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                  <h2 className="m-0 text-[13px] font-semibold text-slate-900">
+                    Orders
+                    <span className="ml-1.5 font-normal tabular-nums text-slate-400">
+                      {shipments.length}
+                    </span>
+                  </h2>
                   <button
                     type="button"
-                    className="inline-flex cursor-pointer items-center justify-center rounded-[7px] border border-[#0b6e6d] bg-[#0b6e6d] px-[9px] py-1 text-[12px] font-semibold text-white transition-colors hover:bg-[#085453]"
-                    onClick={() => {
-                      setSelectedId(null);
-                      setFeedback(null);
-                    }}
+                    className="btn-press cursor-pointer rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
+                    onClick={startNewOrder}
                   >
                     + New
                   </button>
                 </div>
+
                 {shipments.length === 0 ? (
-                  <p className="mt-2 mb-0 text-[12px] text-[#566775]">
-                    Create your first shipment on the right.
+                  <p className="m-0 px-4 py-6 text-center text-[13px] text-slate-400">
+                    No orders yet.
                   </p>
                 ) : (
-                  <div className="flex flex-col gap-2">
-                    {shipments.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        className={`w-full cursor-pointer rounded-[8px] border p-2.5 text-left text-inherit transition-colors ${
-                          selectedId === s.id
-                            ? "border-[#0b6e6d] bg-[#e7f4f3]"
-                            : "border-[#d9e1e8] bg-[#f8fafc] hover:border-[#9ad1cf]"
-                        }`}
-                        onClick={() => {
-                          setSelectedId(s.id);
-                          setFeedback(null);
-                        }}
-                      >
-                        <div className="flex items-center justify-between font-bold">
-                          <span className="font-mono text-[0.9em]">{s.reference}</span>
-                          <span
-                            className={`inline-block h-2 w-2 rounded-full ${STATUS_DOT_CLASSES[s.status]}`}
-                          />
-                        </div>
-                        <div className="my-[3px] text-[12px]">
-                          {s.origin} → {s.destination}
-                        </div>
-                        <div className="flex justify-between text-[11px] text-[#566775]">
-                          <span>
-                            {(s.agreedAmountCents / 100).toFixed(2)} {s.currency}
-                          </span>
-                          <span>{s.status.replace("_", " ")}</span>
-                        </div>
-                      </button>
-                    ))}
+                  <div className="divide-y divide-slate-100">
+                    {shipments.map((s) => {
+                      const isSelected = selectedId === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={`btn-press block w-full cursor-pointer border-0 px-4 py-3 text-left transition-colors ${
+                            isSelected
+                              ? "bg-teal-50/60 shadow-[inset_3px_0_0_#0f766e]"
+                              : "bg-white hover:bg-slate-50"
+                          }`}
+                          onClick={() => {
+                            setSelectedId(s.id);
+                            setFeedback(null);
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-[13px] font-medium text-slate-900">
+                              {s.origin.split(",")[0]} → {s.destination.split(",")[0]}
+                            </span>
+                            <span
+                              className={`inline-block h-2 w-2 shrink-0 rounded-full ${STATUS_DOT_CLASSES[s.status]}`}
+                              title={STATUS_LABELS[s.status]}
+                            />
+                          </div>
+                          <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-slate-500">
+                            <span className="font-mono tabular-nums">
+                              {formatCents(s.agreedAmountCents, s.currency)}
+                            </span>
+                            <span>{STATUS_LABELS[s.status]}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
             </aside>
 
-            <section>
+            {/* Main Focus Area */}
+            <section className="min-w-0">
               {selected && config ? (
                 <ShipmentDetail
                   shipment={selected}
-                  mode={config.paymentMode}
                   hasCarrierRpc={Boolean(config.carrierRpcUrl)}
                   busy={busy}
                   feedback={feedback}
+                  onDismissFeedback={() => setFeedback(null)}
                   onRecordPod={handleRecordPod}
                   onRegisterInvoice={handleRegisterInvoice}
                   onApproveInvoice={handleApproveInvoice}
@@ -337,6 +369,8 @@ export const FreightPayApp: React.FC = () => {
                 <NewShipmentForm
                   rate={config?.eurToTestCkbRate ?? "0.01"}
                   busy={busy}
+                  hasExistingShipments={shipments.length > 0}
+                  onCancel={() => setSelectedId(shipments[0]?.id ?? null)}
                   onCreate={handleCreateShipment}
                 />
               )}

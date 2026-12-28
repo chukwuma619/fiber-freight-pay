@@ -2,7 +2,6 @@ import type {
   AppConfigDTO,
   CreateShipmentInput,
   PaymentAttemptResult,
-  PaymentMode,
   RecordPodInput,
   RegisterInvoiceInput,
   ShipmentDTO,
@@ -18,49 +17,6 @@ async function parseJson<T>(res: Response): Promise<T> {
 
 export async function fetchConfig(): Promise<AppConfigDTO> {
   return parseJson<AppConfigDTO>(await fetch("/api/config"));
-}
-
-export async function switchMode(mode: PaymentMode): Promise<AppConfigDTO> {
-  return parseJson<AppConfigDTO>(
-    await fetch("/api/config/mode", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode }),
-    }),
-  );
-}
-
-export async function topUpSimBalance(amountCkb: number): Promise<AppConfigDTO> {
-  return parseJson<AppConfigDTO>(
-    await fetch("/api/sim/topup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amountCkb }),
-    }),
-  );
-}
-
-export async function setSimBalance(balanceCkb: number): Promise<AppConfigDTO> {
-  return parseJson<AppConfigDTO>(
-    await fetch("/api/sim/balance", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ balanceCkb }),
-    }),
-  );
-}
-
-export async function setSimTimeout(
-  enabled: boolean,
-  outcome: "Success" | "Failed" = "Success",
-): Promise<AppConfigDTO> {
-  return parseJson<AppConfigDTO>(
-    await fetch("/api/sim/timeout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled, outcome }),
-    }),
-  );
 }
 
 export async function fetchShipments(): Promise<ShipmentDTO[]> {

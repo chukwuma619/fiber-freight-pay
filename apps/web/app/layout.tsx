@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Fiber Freight Pay — Prototype v1 (Testnet & Simulated)",
+  title: "Fiber Freight — CKB Testnet",
   description:
-    "Automated transport order matching, delivery-triggered payouts, and accountant-ready records on Nervos CKB Fiber Network.",
+    "Transport order matching, delivery-triggered payouts, and accountant-ready records on Nervos CKB Fiber Network testnet.",
 };
 
 export default function RootLayout({
@@ -14,7 +14,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-[#f4f6f8] text-[#16222c] antialiased">
+      <body className="min-h-screen bg-[#f8fafc] text-[#0f172a] antialiased">
         {children}
       </body>
     </html>

@@ -80,7 +80,7 @@ services:
       HOST: 0.0.0.0
       PORT: 4000
       DB_PATH: /app/data/freight-pay.sqlite
-      PAYMENT_MODE: ${PAYMENT_MODE:-SIMULATED}
+      PAYMENT_MODE: ${PAYMENT_MODE:-FIBER_TESTNET}
       EUR_TO_TEST_CKB_RATE: ${EUR_TO_TEST_CKB_RATE:-0.01}
       FIBER_FORWARDER_RPC_URL: http://fiber-node:8227
       FIBER_CARRIER_RPC_URL: ${FIBER_CARRIER_RPC_URL:-}
