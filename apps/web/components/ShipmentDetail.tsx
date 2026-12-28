@@ -1019,7 +1019,7 @@ export const ShipmentDetail: React.FC<ShipmentDetailProps> = ({
                     <div className="flex justify-center md:justify-start">
                       <InvoiceQrCode
                         value={shipment.latestPayment.fiberInvoiceAddress}
-                        size={220}
+                        size={264}
                         title={`Fiber invoice QR code for ${shipment.reference}`}
                       />
                     </div>

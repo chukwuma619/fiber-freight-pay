@@ -11,7 +11,7 @@ interface InvoiceQrCodeProps {
 
 export const InvoiceQrCode: React.FC<InvoiceQrCodeProps> = ({
   value,
-  size = 220,
+  size = 264,
   title = "Fiber invoice QR code",
 }) => {
   return (
@@ -23,10 +23,10 @@ export const InvoiceQrCode: React.FC<InvoiceQrCodeProps> = ({
       <QRCodeSVG
         value={value}
         size={size}
-        level="M"
+        level="L"
         bgColor="#ffffff"
         fgColor="#000000"
-        marginSize={2}
+        marginSize={3}
         title={title}
       />
     </div>
