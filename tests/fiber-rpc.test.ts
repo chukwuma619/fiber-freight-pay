@@ -121,11 +121,13 @@ describe("Carrier Fiber RPC testnet integration & safety guards", () => {
           currency: string;
           description?: string;
           expiry?: string;
+          allow_trampoline_routing?: boolean;
         };
         expect(p.currency).toBe("Fibt");
         expect(p.amount).toMatch(/^0x[0-9a-f]+$/);
         expect(p.expiry).toBeUndefined();
         expect(p.description).toBe("");
+        expect(p.allow_trampoline_routing).toBe(true);
         storedAmountHex = p.amount;
         return {
           invoice_address: invoiceAddr,

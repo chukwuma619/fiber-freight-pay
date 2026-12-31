@@ -1,0 +1,24 @@
+ARG BASE_IMAGE=studio-lsp-fnn:fce76d97
+FROM ${BASE_IMAGE}
+
+USER root
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        openssl \
+        tini \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY config.testnet.yml /etc/fiber/config.testnet.yml
+COPY entrypoint.sh /usr/local/bin/fiber-entrypoint.sh
+RUN chmod +x /usr/local/bin/fiber-entrypoint.sh
+
+WORKDIR /fiber
+ENV FIBER_HOME=/fiber
+
+EXPOSE 8227 8228
+VOLUME ["/fiber"]
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/fiber-entrypoint.sh"]
+CMD ["fnn"]

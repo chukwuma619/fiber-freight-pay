@@ -310,6 +310,7 @@ export class FiberRpcClient {
       amount: toHexU128(params.amountShannons),
       currency: "Fibt",
       description: "",
+      allow_trampoline_routing: true,
     };
     if (params.expirySeconds !== undefined && params.expirySeconds !== null) {
       body.expiry = toHexU64(params.expirySeconds);
